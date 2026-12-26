@@ -26,7 +26,7 @@
 - **API mô phỏng cục bộ (`ev_monitor/sensor_api.py`):** viết hoàn toàn bằng thư viện chuẩn Python, hỗ trợ 4 kịch bản tại `http://127.0.0.1:8000/sim` (`normal`, `pre_fault`, `spike`, `fault_api` trả HTTP `503`) và nhận dữ liệu ngoài qua `POST /sensors` (tự quay về mô phỏng nếu quá 10 giây không có gói mới).
 - **Ghi nhật ký CSV tự động:** lưu UTF-8 vào `logs/session_YYYYMMDD_HHMMSS.csv` chạy ngầm (không làm rối thanh chân trang).
 - **Tối ưu Windows 11 High-DPI:** bật Per-Monitor DPI Awareness, đồng bộ 1:1 theo pixel thực của Tk Canvas, mặc định mở phóng to toàn màn hình (`zoomed`) và co giãn mượt về `920×580`.
-- **Tự động điều phối 1 chạm:** `start_monitor.bat` gọi `ev_monitor/launcher.py` để tắt êm server cũ qua `POST /sim/shutdown`, chạy nền ẩn cửa sổ, mở trình duyệt `/sim`, mở Dashboard và dọn tiến trình sạch khi đóng cửa sổ (không dùng `taskkill` hay `netstat`).
+- **Tự động điều phối 1 chạm:** `start_monitor.bat` gọi `ev_monitor/launcher.py` để tắt êm server cũ qua `POST /sim/shutdown`, chạy nền ẩn cửa sổ, mở trình duyệt `/sim`, mở Dashboard và tự dọn tiến trình sạch khi đóng cửa sổ.
 
 ## Endpoint API
 
@@ -39,6 +39,16 @@
 | `POST` | `/sim/mode` | Đổi chế độ mô phỏng (`normal`, `pre_fault`, `spike`, `fault_api`). |
 | `POST` | `/sim/shutdown` | Tắt êm server cục bộ (chỉ chấp nhận từ loopback `127.0.0.1` / `::1`). |
 | `GET` | `/health` | Kiểm tra nhanh trạng thái máy chủ. |
+
+Ví dụ payload JSON cho `POST /sensors` (dùng khi kết nối phần cứng như ESP32 hoặc script ngoài):
+
+```json
+{
+  "temperature": 32.5,
+  "humidity": 60.0,
+  "gas": 250.0
+}
+```
 
 ## Mô hình LSTM & kết quả đánh giá
 
