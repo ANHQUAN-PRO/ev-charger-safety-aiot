@@ -1,0 +1,26 @@
+{
+  "model_type": "GasLSTM (PyTorch 2.16.0+cpu torch.export CPU)",
+  "window": 12,
+  "horizon": 6,
+  "step_seconds": 2.0,
+  "offset": 279.755646,
+  "scale": 94.072388,
+  "test_mae_ppm": 9.528,
+  "test_rmse_ppm": 22.084,
+  "step_mae_ppm": [
+    5.253,
+    6.528,
+    7.926,
+    10.044,
+    12.427,
+    14.991
+  ],
+  "best_val_loss": 0.01038,
+  "train_samples": 3724,
+  "val_samples": 798,
+  "test_samples": 798,
+  "seed": 42,
+  "train_seconds": 9.4,
+  "trained_at": "2026-12-26T18:51:03.493667+00:00",
+  "note": "Huấn luyện trên dữ liệu chuỗi thời gian mô phỏng học tập AIoT (tủ sạc xe điện). Chỉ dùng minh họa, không thay thế cảm biến hay hệ thống cảnh báo cháy nổ công nghiệp."
+}
