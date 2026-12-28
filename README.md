@@ -23,7 +23,7 @@
 - **Giao diện PyQt5 chuẩn mẫu môn học & sắc nét trên Windows High-DPI:** header nền trắng 3 cột gồm logo HCMUTE, thông tin trường/khoa/môn học và họ tên/MSSV sinh viên; dải tiêu đề đề tài kèm nguồn dữ liệu và đồng hồ cập nhật; widget chuẩn `QMainWindow`/`QFrame`/`QPushButton` kèm QSS hiện đại, nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg` tự cân lề theo kích thước cửa sổ, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
 - **Đồng bộ 2 chiều Firebase Realtime Database:**
   - `/ev_charger/sensors.json`: máy chủ `ev_monitor/sensor_api.py` đẩy số đo mới mỗi 2 giây (trừ khi bật kịch bản `fault_api`).
-  - `/ev_charger/controls.json`: 2 nút điều khiển `Quạt hút khí` và `Ngắt nguồn sạc` trên PyQt5 ghi trực tiếp lên Firebase và hiển thị phản hồi trên `/sim`.
+  - `/ev_charger/controls.json`: 2 ô điều khiển `Quạt hút khí` và `Ngắt nguồn sạc` trên PyQt5 (kèm 4 icon trạng thái PNG `ON`/`OFF` riêng trong `assets/devices/`) ghi trực tiếp lên Firebase và hiển thị phản hồi trên `/sim`.
 - **Dự báo đa bước bằng mô hình LSTM thật (PyTorch CPU):** nhận cửa sổ `12` mẫu (`24 s`), dự báo trước `6` bước (`+12 s`), vẽ đuôi nét đứt màu tím kèm dải sai số `± Test MAE`.
 - **Cảnh báo 3 cấp:**
   - Xanh (`Bình thường`): giá trị hiện tại và dự báo đều dưới ngưỡng.
@@ -143,6 +143,11 @@ ev-charger-safety-aiot/
 ├── tests/
 │   └── test_ev_monitor.py
 ├── assets/
+│   ├── devices/
+│   │   ├── fan_off.png
+│   │   ├── fan_on.png
+│   │   ├── charger_cutoff_off.png
+│   │   └── charger_cutoff_on.png
 │   ├── logo_hcmute.png
 │   ├── dashboard_normal.png
 │   ├── dashboard_early_warning.png

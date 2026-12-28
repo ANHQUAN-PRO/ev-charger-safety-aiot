@@ -21,11 +21,14 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from ev_monitor.dashboard import (  # noqa: E402
+    DEVICES_ASSETS_DIR,
+    DEVICE_ICON_FILES,
     EvChargerWindow,
     RenderSnapshot,
     create_app,
     format_student_header_lines,
     get_sensor_icon,
+    load_device_pixmap,
 )
 from ev_monitor.firebase_client import (  # noqa: E402
     ControlState,
@@ -323,7 +326,24 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         self.assertEqual(format_student_header_lines("Nguyen Van A - MSSV: 123456"), ("NGUYEN VAN A", "MSSV: 123456"))
         self.assertEqual(format_student_header_lines("Single Name"), ("SINGLE NAME", ""))
 
+        from PIL import Image as PilImage
+
         app = create_app()
+        for (dev_key, dev_on), fname in DEVICE_ICON_FILES.items():
+            fpath = DEVICES_ASSETS_DIR / fname
+            self.assertTrue(fpath.is_file(), f"Thiếu asset {fpath}")
+            with PilImage.open(fpath) as im:
+                self.assertEqual(im.size, (256, 256))
+                self.assertEqual(im.mode, "RGBA")
+            pix_dev = load_device_pixmap(dev_key, dev_on, 52)
+            self.assertIsNotNone(pix_dev)
+            self.assertFalse(pix_dev.isNull())
+
+        for dev_key in ("fan", "charger_cutoff"):
+            self.assertIsNot(
+                load_device_pixmap(dev_key, False, 52),
+                load_device_pixmap(dev_key, True, 52),
+            )
         cfg = AppConfig(
             api_url="http://127.0.0.1:8000/sensors",
             firebase_url="",
@@ -365,6 +385,24 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         self.assertIn("LSTM", win._footer_ml.text())
         self.assertIn("MAE 5.4 ppm", win._footer_ml.text())
         self.assertTrue(win._controls.fan)
+        fan_pix_on = win.control_panel.icon_labels["fan"].pixmap()
+        cut_pix_off = win.control_panel.icon_labels["charger_cutoff"].pixmap()
+        self.assertIsNotNone(fan_pix_on)
+        self.assertIsNotNone(cut_pix_off)
+        self.assertFalse(fan_pix_on.isNull())
+        self.assertFalse(cut_pix_off.isNull())
+        self.assertEqual(fan_pix_on.cacheKey(), load_device_pixmap("fan", True, 52).cacheKey())
+        self.assertEqual(cut_pix_off.cacheKey(), load_device_pixmap("charger_cutoff", False, 52).cacheKey())
+        win.control_panel.set_controls(ControlState(fan=False, charger_cutoff=True, updated_by="test"))
+        self.assertEqual(
+            win.control_panel.icon_labels["fan"].pixmap().cacheKey(),
+            load_device_pixmap("fan", False, 52).cacheKey(),
+        )
+        self.assertEqual(
+            win.control_panel.icon_labels["charger_cutoff"].pixmap().cacheKey(),
+            load_device_pixmap("charger_cutoff", True, 52).cacheKey(),
+        )
+        win.control_panel.set_controls(ControlState(fan=True, charger_cutoff=False, updated_by="test"))
         pix = win.grab()
         self.assertGreater(pix.width(), 1000)
 

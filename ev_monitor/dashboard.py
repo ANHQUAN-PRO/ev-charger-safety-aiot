@@ -96,6 +96,14 @@ AMBER, AMBER_BG = "#B45309", "#FEF3C7"
 RED, RED_BG = "#C43445", "#FDE9ED"
 ORANGE, BLUE, TEAL, PURPLE = "#EB6B27", "#2479DE", "#009381", "#7852CA"
 DEFAULT_HCMUTE_LOGO_PATH = REPO_ROOT / "assets" / "logo_hcmute.png"
+DEVICES_ASSETS_DIR = REPO_ROOT / "assets" / "devices"
+DEVICE_ICON_FILES: dict[tuple[str, bool], str] = {
+    ("fan", False): "fan_off.png",
+    ("fan", True): "fan_on.png",
+    ("charger_cutoff", False): "charger_cutoff_off.png",
+    ("charger_cutoff", True): "charger_cutoff_on.png",
+}
+_DEVICE_PIXMAP_CACHE: dict[tuple[str, bool, int], QPixmap] = {}
 
 _SUPERSAMPLE = 256
 _FINAL_ICON_PX = 128
@@ -357,6 +365,30 @@ def load_hcmute_logo_pixmap(
     return scaled
 
 
+def load_device_pixmap(key: str, is_on: bool, target_px: int = 52) -> QPixmap | None:
+    """Nạp và cache icon PNG trạng thái thiết bị qua bytes (an toàn đường dẫn Unicode)."""
+    cache_key = (key, bool(is_on), target_px)
+    if cache_key in _DEVICE_PIXMAP_CACHE:
+        return _DEVICE_PIXMAP_CACHE[cache_key]
+    filename = DEVICE_ICON_FILES.get((key, bool(is_on)))
+    if not filename:
+        return None
+    path = DEVICES_ASSETS_DIR / filename
+    if not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    pix = QPixmap()
+    if not pix.loadFromData(data):
+        return None
+    scaled = pix.scaled(target_px * 2, target_px * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    scaled.setDevicePixelRatio(2.0)
+    _DEVICE_PIXMAP_CACHE[cache_key] = scaled
+    return scaled
+
+
 def format_student_header_lines(student_label: str) -> tuple[str, str]:
     """Tách nhãn sinh viên thành 2 dòng hiển thị ở góc phải header trường."""
     text = student_label.strip()
@@ -480,7 +512,7 @@ class MetricCardWidget(QFrame):
 
 
 class DeviceControlPanel(QFrame):
-    """Khối điều khiển 2 thiết bị đồng bộ 2 chiều với Firebase / API cục bộ."""
+    """Khối điều khiển 2 thiết bị dạng 2 ô dọc cạnh nhau, đồng bộ Firebase / API cục bộ."""
 
     device_toggled = pyqtSignal(str, bool)
 
@@ -488,82 +520,163 @@ class DeviceControlPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("Card")
         self._state = ControlState()
+        self._icon_size = 52
+        self._icon_states: dict[str, bool] = {}
+        self.icon_labels: dict[str, QLabel] = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 11, 16, 12)
+        layout.setContentsMargins(14, 10, 14, 12)
         layout.setSpacing(8)
 
         title = QLabel("Điều khiển thiết bị")
         title.setObjectName("SectionTitle")
         layout.addWidget(title)
 
-        self._rows: dict[str, tuple[QLabel, QPushButton, QPushButton, str, str, str]] = {}
-        self._add_row(layout, "fan", "Quạt hút khí", "TẮT", "ĐANG BẬT", TEAL)
-        self._add_row(layout, "charger_cutoff", "Ngắt nguồn sạc", "BÌNH THƯỜNG", "ĐÃ NGẮT", RED)
+        tiles_row = QHBoxLayout()
+        tiles_row.setSpacing(10)
 
-    def _add_row(
+        self._rows: dict[str, tuple[QFrame, QLabel, QLabel, QPushButton, QPushButton, str, str, str, str, str, str]] = {}
+        self._add_tile(
+            tiles_row,
+            key="fan",
+            name="Quạt hút khí",
+            off_text="TẮT",
+            on_text="ĐANG BẬT",
+            off_text_color="#64748B",
+            on_color="#0284C7",
+            on_bg="#F0F9FF",
+            on_border="#BAE6FD",
+        )
+        self._add_tile(
+            tiles_row,
+            key="charger_cutoff",
+            name="Ngắt nguồn sạc",
+            off_text="BÌNH THƯỜNG",
+            on_text="ĐÃ NGẮT",
+            off_text_color="#16A34A",
+            on_color="#DC2626",
+            on_bg="#FEF2F2",
+            on_border="#FECACA",
+        )
+        layout.addLayout(tiles_row)
+
+    def _add_tile(
         self,
-        parent_layout: QVBoxLayout,
+        parent_layout: QHBoxLayout,
         key: str,
         name: str,
         off_text: str,
         on_text: str,
+        off_text_color: str,
         on_color: str,
+        on_bg: str,
+        on_border: str,
     ) -> None:
-        row_box = QFrame()
-        row_box.setObjectName("ControlRow")
-        row = QHBoxLayout(row_box)
-        row.setContentsMargins(10, 7, 10, 7)
-        row.setSpacing(8)
+        tile = QFrame()
+        tile.setObjectName("ControlTile")
+        tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        col = QVBoxLayout(tile)
+        col.setContentsMargins(8, 10, 8, 9)
+        col.setSpacing(4)
 
-        text_col = QVBoxLayout()
-        text_col.setSpacing(1)
+        lbl_icon = QLabel()
+        lbl_icon.setFixedSize(self._icon_size, self._icon_size)
+        lbl_icon.setScaledContents(False)
+        lbl_icon.setAlignment(Qt.AlignCenter)
+        col.addWidget(lbl_icon, 0, Qt.AlignHCenter)
+        self.icon_labels[key] = lbl_icon
+
         lbl_name = QLabel(name)
         lbl_name.setObjectName("ControlName")
+        lbl_name.setAlignment(Qt.AlignCenter)
+        col.addWidget(lbl_name)
+
         lbl_state = QLabel(off_text)
         lbl_state.setObjectName("ControlState")
-        text_col.addWidget(lbl_name)
-        text_col.addWidget(lbl_state)
-        row.addLayout(text_col, 1)
+        lbl_state.setAlignment(Qt.AlignCenter)
+        col.addWidget(lbl_state)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 3, 0, 0)
+        btn_row.setSpacing(6)
+        btn_row.setAlignment(Qt.AlignCenter)
 
         btn_on = QPushButton("ON")
         btn_off = QPushButton("OFF")
-        btn_on.setFixedSize(48, 28)
-        btn_off.setFixedSize(48, 28)
+        btn_on.setFixedSize(44, 26)
+        btn_off.setFixedSize(44, 26)
         btn_on.setCursor(Qt.PointingHandCursor)
         btn_off.setCursor(Qt.PointingHandCursor)
         btn_on.clicked.connect(lambda _=False, k=key: self.device_toggled.emit(k, True))
         btn_off.clicked.connect(lambda _=False, k=key: self.device_toggled.emit(k, False))
-        row.addWidget(btn_on)
-        row.addWidget(btn_off)
+        btn_row.addWidget(btn_on)
+        btn_row.addWidget(btn_off)
+        col.addLayout(btn_row)
 
-        parent_layout.addWidget(row_box)
-        self._rows[key] = (lbl_state, btn_on, btn_off, off_text, on_text, on_color)
+        parent_layout.addWidget(tile, 1)
+        self._rows[key] = (
+            tile,
+            lbl_icon,
+            lbl_state,
+            btn_on,
+            btn_off,
+            off_text,
+            on_text,
+            off_text_color,
+            on_color,
+            on_bg,
+            on_border,
+        )
         self._apply_row(key, False)
 
     def _apply_row(self, key: str, is_on: bool) -> None:
-        lbl_state, btn_on, btn_off, off_text, on_text, on_color = self._rows[key]
-        if is_on:
+        (
+            tile,
+            lbl_icon,
+            lbl_state,
+            btn_on,
+            btn_off,
+            off_text,
+            on_text,
+            off_text_color,
+            on_color,
+            on_bg,
+            on_border,
+        ) = self._rows[key]
+        is_on_bool = bool(is_on)
+        if self._icon_states.get(key) != is_on_bool:
+            pix = load_device_pixmap(key, is_on_bool, self._icon_size)
+            if pix is not None:
+                lbl_icon.setPixmap(pix)
+                self._icon_states[key] = is_on_bool
+
+        if is_on_bool:
+            tile.setStyleSheet(
+                f"QFrame#ControlTile {{ background: {on_bg}; border: 1px solid {on_border}; border-radius: 10px; }}"
+            )
             lbl_state.setText(on_text)
-            lbl_state.setStyleSheet(f"color: {on_color}; font-size: 11px; font-weight: 700;")
+            lbl_state.setStyleSheet(f"color: {on_color}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
             btn_on.setStyleSheet(
                 f"background: {on_color}; color: #FFFFFF; border: none; "
-                "border-radius: 7px; font-size: 11px; font-weight: 700;"
+                "border-radius: 6px; font-size: 11px; font-weight: 700;"
             )
             btn_off.setStyleSheet(
-                "background: #EDF3F9; color: #526981; border: 1px solid #DBE4ED; "
-                "border-radius: 7px; font-size: 11px; font-weight: 600;"
+                "background: #FFFFFF; color: #526981; border: 1px solid #CBD5E1; "
+                "border-radius: 6px; font-size: 11px; font-weight: 600;"
             )
         else:
+            tile.setStyleSheet(
+                "QFrame#ControlTile { background: #F8FAFC; border: 1px solid #E4EBF3; border-radius: 10px; }"
+            )
             lbl_state.setText(off_text)
-            lbl_state.setStyleSheet("color: #526981; font-size: 11px; font-weight: 600;")
+            lbl_state.setStyleSheet(f"color: {off_text_color}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
             btn_on.setStyleSheet(
-                "background: #EDF3F9; color: #526981; border: 1px solid #DBE4ED; "
-                "border-radius: 7px; font-size: 11px; font-weight: 600;"
+                "background: #FFFFFF; color: #526981; border: 1px solid #CBD5E1; "
+                "border-radius: 6px; font-size: 11px; font-weight: 600;"
             )
             btn_off.setStyleSheet(
                 "background: #334E68; color: #FFFFFF; border: none; "
-                "border-radius: 7px; font-size: 11px; font-weight: 700;"
+                "border-radius: 6px; font-size: 11px; font-weight: 700;"
             )
 
     def set_controls(self, state: ControlState) -> None:
@@ -954,10 +1067,10 @@ class EvChargerWindow(QMainWindow):
                 border: 1px solid {BORDER};
                 border-radius: 12px;
             }}
-            QFrame#ControlRow {{
+            QFrame#ControlTile {{
                 background: #F8FAFC;
                 border: 1px solid #E4EBF3;
-                border-radius: 9px;
+                border-radius: 10px;
             }}
             QLabel#CardTitle {{
                 color: {MUTED};
@@ -971,8 +1084,10 @@ class EvChargerWindow(QMainWindow):
             }}
             QLabel#ControlName {{
                 color: {INK};
-                font-size: 12px;
+                font-size: 11.5px;
                 font-weight: 600;
+                border: none;
+                background: transparent;
             }}
             QLabel#LimitLabel {{
                 color: {MUTED};
