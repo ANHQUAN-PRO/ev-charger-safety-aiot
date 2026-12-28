@@ -309,7 +309,7 @@ MSSV: 24119180</string>
     </item>
     <item>
      <widget class="QWidget" name="widget_body" native="true">
-      <layout class="QHBoxLayout" name="layout_body" stretch="34,66">
+      <layout class="QHBoxLayout" name="layout_body" stretch="37,63">
        <property name="spacing">
         <number>12</number>
        </property>
@@ -334,7 +334,7 @@ MSSV: 24119180</string>
           <widget class="QGroupBox" name="grp_sensors">
            <property name="minimumSize">
             <size>
-             <width>280</width>
+             <width>310</width>
              <height>0</height>
             </size>
            </property>
@@ -400,6 +400,9 @@ MSSV: 24119180</string>
                   <property name="text">
                    <string>Nhiệt độ (°C)</string>
                   </property>
+                  <property name="wordWrap">
+                   <bool>true</bool>
+                  </property>
                  </widget>
                 </item>
                 <item>
@@ -422,13 +425,13 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_temp">
                 <property name="minimumSize">
                  <size>
-                  <width>104</width>
+                  <width>100</width>
                   <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>146</width>
+                  <width>128</width>
                   <height>66</height>
                  </size>
                 </property>
@@ -504,6 +507,9 @@ MSSV: 24119180</string>
                   <property name="text">
                    <string>Độ ẩm (%)</string>
                   </property>
+                  <property name="wordWrap">
+                   <bool>true</bool>
+                  </property>
                  </widget>
                 </item>
                 <item>
@@ -526,13 +532,13 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_hum">
                 <property name="minimumSize">
                  <size>
-                  <width>104</width>
+                  <width>100</width>
                   <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>146</width>
+                  <width>128</width>
                   <height>66</height>
                  </size>
                 </property>
@@ -608,6 +614,9 @@ MSSV: 24119180</string>
                   <property name="text">
                    <string>Khí gas / Khói (ppm)</string>
                   </property>
+                  <property name="wordWrap">
+                   <bool>true</bool>
+                  </property>
                  </widget>
                 </item>
                 <item>
@@ -640,13 +649,13 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_gas">
                 <property name="minimumSize">
                  <size>
-                  <width>104</width>
+                  <width>100</width>
                   <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>146</width>
+                  <width>128</width>
                   <height>66</height>
                  </size>
                 </property>
