@@ -17,8 +17,10 @@ Hệ thống mô phỏng phục vụ học tập với ngưỡng minh họa (`45
 
 ```text
 ev-charger-safety-aiot/
-├── main.py              # Điểm khởi chạy chính
-├── ev_monitor/          # Xử lý dữ liệu, API, Firebase, LSTM và GUI
+├── main.py              # Giao diện PyQt5, nạp LSTM, khởi chạy API và ghi CSV
+├── sensor_api.py        # Server mô phỏng /sensors, /sim và phản hồi quạt/sạc
+├── firebase_db.py       # Đọc .env và đồng bộ Firebase Realtime Database
+├── train_lstm.py        # Script huấn luyện lại mô hình LSTM khi cần
 ├── ui/                  # Giao diện Qt Designer (dashboard.ui, resources.qrc)
 ├── models/              # Mô hình LSTM và metadata
 ├── assets/              # Logo, icon và ảnh minh họa
