@@ -346,22 +346,50 @@ MSSV: 24119180</string>
              <number>10</number>
             </property>
             <property name="leftMargin">
-             <number>12</number>
+             <number>10</number>
             </property>
             <property name="topMargin">
              <number>14</number>
             </property>
             <property name="rightMargin">
-             <number>12</number>
+             <number>10</number>
             </property>
             <property name="bottomMargin">
              <number>12</number>
             </property>
             <item>
-             <layout class="QHBoxLayout" name="row_temp" stretch="1,0">
+             <layout class="QHBoxLayout" name="row_temp" stretch="0,1,0">
               <property name="spacing">
-               <number>10</number>
+               <number>8</number>
               </property>
+              <item alignment="Qt::AlignVCenter">
+               <widget class="QLabel" name="lbl_temp_img">
+                <property name="minimumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="maximumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="text">
+                 <string/>
+                </property>
+                <property name="pixmap">
+                 <pixmap resource="resources.qrc">:/assets/sensors/temp_icon.png</pixmap>
+                </property>
+                <property name="scaledContents">
+                 <bool>true</bool>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignCenter</set>
+                </property>
+               </widget>
+              </item>
               <item>
                <layout class="QVBoxLayout" name="col_temp_info">
                 <property name="spacing">
@@ -394,14 +422,14 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_temp">
                 <property name="minimumSize">
                  <size>
-                  <width>118</width>
-                  <height>56</height>
+                  <width>104</width>
+                  <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>150</width>
-                  <height>68</height>
+                  <width>146</width>
+                  <height>66</height>
                  </size>
                 </property>
                 <property name="frameShape">
@@ -434,10 +462,38 @@ MSSV: 24119180</string>
              </widget>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="row_hum" stretch="1,0">
+             <layout class="QHBoxLayout" name="row_hum" stretch="0,1,0">
               <property name="spacing">
-               <number>10</number>
+               <number>8</number>
               </property>
+              <item alignment="Qt::AlignVCenter">
+               <widget class="QLabel" name="lbl_hum_img">
+                <property name="minimumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="maximumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="text">
+                 <string/>
+                </property>
+                <property name="pixmap">
+                 <pixmap resource="resources.qrc">:/assets/sensors/hum_icon.png</pixmap>
+                </property>
+                <property name="scaledContents">
+                 <bool>true</bool>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignCenter</set>
+                </property>
+               </widget>
+              </item>
               <item>
                <layout class="QVBoxLayout" name="col_hum_info">
                 <property name="spacing">
@@ -470,14 +526,14 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_hum">
                 <property name="minimumSize">
                  <size>
-                  <width>118</width>
-                  <height>56</height>
+                  <width>104</width>
+                  <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>150</width>
-                  <height>68</height>
+                  <width>146</width>
+                  <height>66</height>
                  </size>
                 </property>
                 <property name="frameShape">
@@ -510,10 +566,38 @@ MSSV: 24119180</string>
              </widget>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="row_gas" stretch="1,0">
+             <layout class="QHBoxLayout" name="row_gas" stretch="0,1,0">
               <property name="spacing">
-               <number>10</number>
+               <number>8</number>
               </property>
+              <item alignment="Qt::AlignVCenter">
+               <widget class="QLabel" name="lbl_gas_img">
+                <property name="minimumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="maximumSize">
+                 <size>
+                  <width>44</width>
+                  <height>44</height>
+                 </size>
+                </property>
+                <property name="text">
+                 <string/>
+                </property>
+                <property name="pixmap">
+                 <pixmap resource="resources.qrc">:/assets/sensors/gas_icon.png</pixmap>
+                </property>
+                <property name="scaledContents">
+                 <bool>true</bool>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignCenter</set>
+                </property>
+               </widget>
+              </item>
               <item>
                <layout class="QVBoxLayout" name="col_gas_info">
                 <property name="spacing">
@@ -545,6 +629,9 @@ MSSV: 24119180</string>
                   <property name="text">
                    <string/>
                   </property>
+                  <property name="wordWrap">
+                   <bool>true</bool>
+                  </property>
                  </widget>
                 </item>
                </layout>
@@ -553,14 +640,14 @@ MSSV: 24119180</string>
                <widget class="QLCDNumber" name="lcd_gas">
                 <property name="minimumSize">
                  <size>
-                  <width>118</width>
-                  <height>56</height>
+                  <width>104</width>
+                  <height>54</height>
                  </size>
                 </property>
                 <property name="maximumSize">
                  <size>
-                  <width>150</width>
-                  <height>68</height>
+                  <width>146</width>
+                  <height>66</height>
                  </size>
                 </property>
                 <property name="frameShape">

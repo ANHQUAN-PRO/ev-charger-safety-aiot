@@ -147,6 +147,10 @@ ev-charger-safety-aiot/
 ├── tests/
 │   └── test_ev_monitor.py
 ├── assets/
+│   ├── sensors/
+│   │   ├── temp_icon.png
+│   │   ├── hum_icon.png
+│   │   └── gas_icon.png
 │   ├── devices/
 │   │   ├── fan_off.png
 │   │   ├── fan_on.png

@@ -1,6 +1,9 @@
 <RCC>
   <qresource prefix="/assets">
     <file alias="logo_hcmute.png">../assets/logo_hcmute.png</file>
+    <file alias="sensors/temp_icon.png">../assets/sensors/temp_icon.png</file>
+    <file alias="sensors/hum_icon.png">../assets/sensors/hum_icon.png</file>
+    <file alias="sensors/gas_icon.png">../assets/sensors/gas_icon.png</file>
     <file alias="devices/fan_off.png">../assets/devices/fan_off.png</file>
     <file alias="devices/fan_on.png">../assets/devices/fan_on.png</file>
     <file alias="devices/charger_on.png">../assets/devices/charger_on.png</file>

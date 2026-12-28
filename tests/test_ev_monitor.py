@@ -24,11 +24,14 @@ from ev_monitor.dashboard import (  # noqa: E402
     DEFAULT_UI_PATH,
     DEVICES_ASSETS_DIR,
     DEVICE_ICON_FILES,
+    SENSORS_ASSETS_DIR,
+    SENSOR_ICON_FILES,
     EvChargerWindow,
     RenderSnapshot,
     create_app,
     format_student_header_lines,
     load_device_pixmap,
+    load_sensor_pixmap,
 )
 from ev_monitor.firebase_client import (  # noqa: E402
     ControlState,
@@ -453,6 +456,17 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
             self.assertFalse(pix_dev.isNull())
             self.assertAlmostEqual(pix_dev.devicePixelRatio(), 1.25, places=2)
 
+        for sensor_key, fname in SENSOR_ICON_FILES.items():
+            fpath = SENSORS_ASSETS_DIR / fname
+            self.assertTrue(fpath.is_file(), f"Thiếu sensor asset {fpath}")
+            with PilImage.open(fpath) as im:
+                self.assertEqual(im.size, (256, 256))
+                self.assertEqual(im.mode, "RGBA")
+            pix_s = load_sensor_pixmap(sensor_key, 44, dpr=1.25)
+            self.assertIsNotNone(pix_s)
+            self.assertFalse(pix_s.isNull())
+            self.assertAlmostEqual(pix_s.devicePixelRatio(), 1.25, places=2)
+
         for dev_key in ("fan", "charging"):
             self.assertIsNot(
                 load_device_pixmap(dev_key, False, 52, dpr=1.0),
@@ -468,6 +482,7 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         win = EvChargerWindow(config=cfg, start_workers=False)
         required_names = (
             "lbl_logo", "lbl_title", "lbl_student",
+            "lbl_temp_img", "lbl_hum_img", "lbl_gas_img",
             "lcd_temp", "lcd_hum", "lcd_gas",
             "lbl_temp_state", "lbl_hum_state", "lbl_gas_state",
             "lbl_fan_img", "lbl_fan_state", "btn_fan_on", "btn_fan_off",
@@ -476,6 +491,10 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         )
         for name in required_names:
             self.assertIsNotNone(win.findChild(QWidget, name), f"Thiếu objectName: {name}")
+        self.assertTrue(win.windowIcon().isNull(), "Không nên gán logo trường lên title bar")
+        for lbl_s in (win.lbl_temp_img, win.lbl_hum_img, win.lbl_gas_img):
+            self.assertIsNotNone(lbl_s.pixmap())
+            self.assertFalse(lbl_s.pixmap().isNull())
 
         win.resize(1440, 860)
         ts0 = 1798311000.0

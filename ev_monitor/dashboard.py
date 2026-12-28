@@ -38,7 +38,7 @@ if _QT_PLUGINS_DIR.is_dir():
 
 from PyQt5 import uic
 from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QIcon, QImage, QPainter, QPixmap
+from PyQt5.QtGui import QFont, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QGroupBox,
@@ -93,6 +93,12 @@ ORANGE, BLUE, TEAL, PURPLE = "#EB6B27", "#2479DE", "#009381", "#7852CA"
 DEFAULT_UI_PATH = REPO_ROOT / "ui" / "dashboard.ui"
 DEFAULT_HCMUTE_SVG_PATH = REPO_ROOT / "assets" / "logo_hcmute.svg"
 DEFAULT_HCMUTE_LOGO_PATH = REPO_ROOT / "assets" / "logo_hcmute.png"
+SENSORS_ASSETS_DIR = REPO_ROOT / "assets" / "sensors"
+SENSOR_ICON_FILES: dict[str, str] = {
+    "temp": "temp_icon.png",
+    "hum": "hum_icon.png",
+    "gas": "gas_icon.png",
+}
 DEVICES_ASSETS_DIR = REPO_ROOT / "assets" / "devices"
 DEVICE_ICON_FILES: dict[tuple[str, bool], str] = {
     ("fan", False): "fan_off.png",
@@ -100,6 +106,7 @@ DEVICE_ICON_FILES: dict[tuple[str, bool], str] = {
     ("charging", True): "charger_on.png",
     ("charging", False): "charger_off.png",
 }
+_SENSOR_PIXMAP_CACHE: dict[tuple[str, int, int], QPixmap] = {}
 _DEVICE_PIXMAP_CACHE: dict[tuple[str, bool, int, int], QPixmap] = {}
 _HCMUTE_PIXMAP_CACHE: dict[tuple[str, int, int], QPixmap] = {}
 
@@ -203,6 +210,39 @@ def load_hcmute_logo_pixmap(
     pix = pix.scaled(phys_w, phys_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     pix.setDevicePixelRatio(safe_dpr)
     _HCMUTE_PIXMAP_CACHE[cache_key] = pix
+    return pix
+
+
+def load_sensor_pixmap(
+    key: str,
+    target_px: int = 44,
+    dpr: float = 1.0,
+) -> QPixmap | None:
+    """Nạp và cache icon PNG cảm biến chuẩn High-DPI qua bytes (an toàn đường dẫn Unicode)."""
+    safe_dpr = _normalize_dpr(dpr)
+    cache_key = (key, target_px, round(safe_dpr * 100))
+    if cache_key in _SENSOR_PIXMAP_CACHE:
+        return _SENSOR_PIXMAP_CACHE[cache_key]
+    filename = SENSOR_ICON_FILES.get(key)
+    if not filename:
+        return None
+    path = SENSORS_ASSETS_DIR / filename
+    if not path.is_file():
+        return None
+    try:
+        raw_bytes = path.read_bytes()
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgba = img.convert("RGBA")
+            phys_px = max(1, round(target_px * safe_dpr))
+            resized = rgba.resize((phys_px, phys_px), Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
+        return None
+    data = resized.tobytes("raw", "RGBA")
+    qimg = QImage(data, resized.width, resized.height, resized.width * 4, QImage.Format_RGBA8888).copy()
+    pix = QPixmap.fromImage(qimg)
+    pix = pix.scaled(phys_px, phys_px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pix.setDevicePixelRatio(safe_dpr)
+    _SENSOR_PIXMAP_CACHE[cache_key] = pix
     return pix
 
 
@@ -479,6 +519,15 @@ class EvChargerWindow(QMainWindow):
         self.lbl_student: QLabel = self.findChild(QLabel, "lbl_student")
         self.lbl_update: QLabel = self.findChild(QLabel, "lbl_update")
 
+        self.sensor_icon_labels: dict[str, QLabel] = {
+            "temp": self.findChild(QLabel, "lbl_temp_img"),
+            "hum": self.findChild(QLabel, "lbl_hum_img"),
+            "gas": self.findChild(QLabel, "lbl_gas_img"),
+        }
+        self.lbl_temp_img = self.sensor_icon_labels["temp"]
+        self.lbl_hum_img = self.sensor_icon_labels["hum"]
+        self.lbl_gas_img = self.sensor_icon_labels["gas"]
+
         self.lcds: tuple[QLCDNumber, QLCDNumber, QLCDNumber] = (
             self.findChild(QLCDNumber, "lcd_temp"),
             self.findChild(QLCDNumber, "lcd_hum"),
@@ -540,15 +589,19 @@ class EvChargerWindow(QMainWindow):
             return
         self._last_dpr = dpr
         self.lbl_logo.setScaledContents(False)
+        for lbl in self.sensor_icon_labels.values():
+            lbl.setScaledContents(False)
         self.lbl_fan_img.setScaledContents(False)
         self.lbl_charge_img.setScaledContents(False)
 
-        icon_pix = load_hcmute_logo_pixmap(48, dpr=dpr)
-        if icon_pix is not None:
-            self.setWindowIcon(QIcon(icon_pix))
         logo_pix = load_hcmute_logo_pixmap(74, dpr=dpr)
         if logo_pix is not None:
             self.lbl_logo.setPixmap(logo_pix)
+
+        for sensor_key, lbl in self.sensor_icon_labels.items():
+            s_pix = load_sensor_pixmap(sensor_key, 44, dpr=dpr)
+            if s_pix is not None:
+                lbl.setPixmap(s_pix)
 
         self._icon_states.clear()
         self._apply_device_ui("fan", self._controls.fan)
