@@ -1,11 +1,4 @@
-"""Giao diện Desktop PyQt5 nạp trực tiếp từ ui/dashboard.ui (Qt Designer).
-
-Dùng QGroupBox, QLCDNumber, QStatusBar chuẩn từ ui/dashboard.ui kết hợp 3 đồ thị
-Matplotlib nhúng qua FigureCanvasQTAgg, đồng bộ 2 chiều Firebase Realtime Database /
-API cục bộ và dự báo đa bước LSTM (+12 s).
-
-Đây là hệ thống mô phỏng học tập AIoT; không thay thế thiết bị cảnh báo cháy nổ thật.
-"""
+"""Giao diện PyQt5 giám sát tủ sạc xe điện, nạp bố cục từ ui/dashboard.ui."""
 
 from __future__ import annotations
 
@@ -28,7 +21,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from PIL import Image
 
-# Fix PyQt5 5.15.x không tự tìm được thư mục plugins khi đường dẫn chứa ký tự Unicode (vd "Năm 3")
+# Chỉ định rõ đường dẫn Qt plugins để tránh lỗi khi thư mục chứa ký tự Unicode
 _QT_PLUGINS_DIR = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins"
 if _QT_PLUGINS_DIR.is_dir():
     os.environ.setdefault("QT_PLUGIN_PATH", str(_QT_PLUGINS_DIR))
@@ -138,7 +131,7 @@ def load_hcmute_logo_pixmap(
     logo_path: Path | None = None,
     dpr: float = 1.0,
 ) -> QPixmap | None:
-    """Nạp logo HCM-UTE thật (ưu tiên SVG nếu có, hoặc PNG pre-filter LANCZOS) chuẩn High-DPI."""
+    """Nạp logo HCM-UTE (ưu tiên SVG nếu có, hoặc PNG) theo đúng tỷ lệ DPI màn hình."""
     safe_dpr = _normalize_dpr(dpr)
     if logo_path is not None:
         path = logo_path
@@ -218,7 +211,7 @@ def load_sensor_pixmap(
     target_px: int = 44,
     dpr: float = 1.0,
 ) -> QPixmap | None:
-    """Nạp và cache icon PNG cảm biến chuẩn High-DPI qua bytes (an toàn đường dẫn Unicode)."""
+    """Nạp và lưu tạm icon PNG cảm biến theo tỷ lệ DPI màn hình."""
     safe_dpr = _normalize_dpr(dpr)
     cache_key = (key, target_px, round(safe_dpr * 100))
     if cache_key in _SENSOR_PIXMAP_CACHE:
@@ -252,7 +245,7 @@ def load_device_pixmap(
     target_px: int = 52,
     dpr: float = 1.0,
 ) -> QPixmap | None:
-    """Nạp và cache icon PNG trạng thái thiết bị chuẩn High-DPI qua bytes (an toàn đường dẫn Unicode)."""
+    """Nạp và lưu tạm icon PNG trạng thái thiết bị theo tỷ lệ DPI màn hình."""
     safe_dpr = _normalize_dpr(dpr)
     cache_key = (key, bool(is_on), target_px, round(safe_dpr * 100))
     if cache_key in _DEVICE_PIXMAP_CACHE:
@@ -507,8 +500,7 @@ class EvChargerWindow(QMainWindow):
             QTimer.singleShot(120, self._tick)
 
     def _load_ui_file(self) -> None:
-        # Đảm bảo uic.loadUi không lỗi khi chưa chạy pyrcc5 tạo resources_rc.py;
-        # ảnh thật sẽ được nạp lại chuẩn High-DPI từ assets/ ngay sau khi loadUi.
+        # Khai báo module rỗng khi chưa biên dịch resources_rc.py; ảnh thật được nạp trực tiếp từ assets/
         if "resources_rc" not in sys.modules:
             sys.modules["resources_rc"] = types.ModuleType("resources_rc")
         uic.loadUi(str(self._ui_path), self)

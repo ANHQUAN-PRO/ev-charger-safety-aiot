@@ -1,11 +1,4 @@
-"""Trình điều phối chạy demo 1 chạm cho hệ thống giám sát tủ sạc xe điện (AIoT).
-
-Không dùng taskkill.exe hay netstat.exe:
-- Nếu cổng 8000 đã có sensor_api.py, gửi POST /sim/shutdown (chỉ loopback 127.0.0.1) để tắt êm.
-- Khởi chạy sensor_api.py ẩn cửa sổ (CREATE_NO_WINDOW), chờ /sim/status trả HTTP 200.
-- Mở trình duyệt vào /sim rồi chạy dashboard.py.
-- Khi đóng Dashboard, tắt êm sensor_api.py vừa tạo trong khối finally.
-"""
+"""Khởi chạy đồng bộ máy chủ API mô phỏng, trang /sim và giao diện PyQt5."""
 
 from __future__ import annotations
 
@@ -65,7 +58,7 @@ def wait_for_api(base_url: str, proc: subprocess.Popen[bytes], timeout: float = 
 
 
 def _stop_api_process(proc: subprocess.Popen[bytes], base_url: str) -> None:
-    # Tắt êm qua endpoint nội bộ trước để tiến trình con của .venv nhả cổng 8000 sạch sẽ
+    # Gửi yêu cầu tắt server trước để giải phóng cổng 8000
     if is_api_running(base_url, timeout=0.4):
         request_graceful_shutdown(base_url, wait_seconds=2.0)
 

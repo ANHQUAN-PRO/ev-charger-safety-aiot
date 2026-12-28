@@ -1,8 +1,4 @@
-"""Lõi nghiệp vụ dùng chung cho dashboard tủ sạc xe điện và bộ kiểm thử.
-
-Tách riêng cấu hình, kiểm tra dữ liệu đầu vào, suy luận LSTM, phân loại cảnh báo
-3 cấp, tính Live MAE và ghi nhật ký CSV để dễ kiểm thử độc lập với giao diện.
-"""
+"""Xử lý dữ liệu cảm biến, dự báo LSTM, phân loại cảnh báo và ghi log CSV."""
 
 from __future__ import annotations
 
@@ -109,11 +105,11 @@ class AppConfig:
 
 
 def load_config(use_dotenv: bool = True, dotenv_path: Path | None = None) -> AppConfig:
-    """Đọc cấu hình từ biến môi trường (tự nạp .env cục bộ nếu có); không ghi cứng secret."""
+    """Đọc cấu hình hệ thống từ tệp .env hoặc biến môi trường."""
     if use_dotenv:
         load_dotenv(dotenv_path or (REPO_ROOT / ".env"))
     api_url = os.getenv("EV_API_URL", DEFAULT_API_URL).strip() or DEFAULT_API_URL
-    firebase_url = os.getenv("FIREBASE_URL", "").strip()
+    firebase_url = (os.getenv("FIREBASE_URL") or os.getenv("FIREBASE_DB_URL") or "").strip()
     firebase_token = os.getenv("FIREBASE_ID_TOKEN", "").strip()
     raw_source = os.getenv("DATA_SOURCE", DEFAULT_DATA_SOURCE).strip().lower()
     data_source = raw_source if raw_source in VALID_DATA_SOURCES else DEFAULT_DATA_SOURCE
@@ -261,7 +257,7 @@ class ModelMetadata:
 
 
 class GasLSTMForecaster:
-    """Bao bọc mô hình CPU gas_lstm_forecast.pt (torch.export hoặc TorchScript) cùng thông số chuẩn hóa."""
+    """Nạp và chạy suy luận mô hình LSTM dự báo nồng độ khí (ppm)."""
 
     def __init__(
         self,

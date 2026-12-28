@@ -1,14 +1,4 @@
-"""Huấn luyện mô hình LSTM dự báo đa bước nồng độ khí thoát / khói pin (ppm).
-
-Sinh dữ liệu chuỗi thời gian mô phỏng theo quy luật vật lý (nền ổn định, chu kỳ sạc,
-đoạn leo dốc tiền sự cố, rò rỉ đột biến và hồi phục). Chia train/val/test theo đúng
-thứ tự thời gian trước khi trượt cửa sổ để không rò rỉ tương lai.
-
-Xuất:
-- models/gas_lstm_forecast.pt (PyTorch torch.export CPU; thay thế TorchScript
-  vì PyTorch 2.16+ đã gỡ API công khai torch.jit.script / torch.jit.load)
-- models/gas_lstm_metadata.json
-"""
+"""Huấn luyện mô hình LSTM dự báo nồng độ khí thoát (ppm) và xuất ra thư mục models/."""
 
 from __future__ import annotations
 
@@ -214,7 +204,7 @@ def train_model() -> dict[str, object]:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     example_input = torch.zeros((1, WINDOW, 1), dtype=torch.float32)
     exported = torch.export.export(model, (example_input,))
-    # Dùng BytesIO để tránh lỗi đường dẫn Unicode (ví dụ "Năm 3") trong C++ PyTorchFileWriter
+    # Ghi qua BytesIO để tránh lỗi đường dẫn chứa ký tự Unicode trên Windows
     buf = io.BytesIO()
     torch.export.save(exported, buf)
     MODEL_PATH.write_bytes(buf.getvalue())

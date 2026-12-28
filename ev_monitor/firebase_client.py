@@ -1,8 +1,4 @@
-"""Kết nối Firebase Realtime Database REST API cho hệ thống tủ sạc xe điện.
-
-Tự nạp tệp .env cục bộ bằng thư viện chuẩn (không cần python-dotenv).
-Không ghi cứng URL database, mật khẩu hay token vào mã nguồn.
-"""
+"""Kết nối Firebase Realtime Database qua REST API và đọc cấu hình từ tệp .env."""
 
 from __future__ import annotations
 

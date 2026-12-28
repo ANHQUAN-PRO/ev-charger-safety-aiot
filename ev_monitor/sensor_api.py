@@ -1,8 +1,4 @@
-"""Máy chủ API và trang điều khiển kịch bản mô phỏng tủ sạc xe điện (AIoT).
-
-Dùng hoàn toàn thư viện chuẩn Python, chạy cục bộ tại 127.0.0.1:8000.
-Dữ liệu phục vụ học tập, không thay thế thiết bị đo hay hệ thống báo cháy thật.
-"""
+"""Máy chủ HTTP mô phỏng cảm biến tủ sạc xe điện và đồng bộ Firebase."""
 
 from __future__ import annotations
 
@@ -723,7 +719,7 @@ def _build_handler(
 ) -> type[BaseHTTPRequestHandler]:
     class EvSimHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # Giữ log gọn, chỉ tắt nhiễu truy cập mặc định khi chạy test/server
+            # Ẩn log HTTP mặc định, bật lại khi đặt EV_API_VERBOSE=1
             if os.getenv("EV_API_VERBOSE", "0") == "1":
                 super().log_message(format, *args)
 
@@ -926,7 +922,7 @@ def create_server(
     seed: int | None = None,
     firebase_client: FirebaseClient | None = None,
 ) -> ThreadingHTTPServer:
-    """Tạo máy chủ HTTP đa luồng để chạy trực tiếp hoặc trong unit test."""
+    """Khởi tạo máy chủ HTTP đa luồng cho API mô phỏng."""
     state = SimulatorState(external_ttl=external_ttl, seed=seed)
     if firebase_client is not None:
         state.set_firebase_info(True, False, "Đang đồng bộ...")
@@ -942,7 +938,7 @@ def main() -> None:
     host = os.getenv("EV_API_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
     port = int(os.getenv("EV_API_PORT", str(DEFAULT_PORT)))
     data_source = os.getenv("DATA_SOURCE", "auto").strip().lower()
-    firebase_url = os.getenv("FIREBASE_URL", "").strip()
+    firebase_url = (os.getenv("FIREBASE_URL") or os.getenv("FIREBASE_DB_URL") or "").strip()
     firebase_token = os.getenv("FIREBASE_ID_TOKEN", "").strip()
 
     firebase_client: FirebaseClient | None = None
