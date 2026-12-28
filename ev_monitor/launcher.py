@@ -19,6 +19,9 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent
+MODELS_DIR = REPO_ROOT / "models"
+MODEL_PATH = MODELS_DIR / "gas_lstm_forecast.pt"
+META_PATH = MODELS_DIR / "gas_lstm_metadata.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 
@@ -75,14 +78,21 @@ def _stop_api_process(proc: subprocess.Popen[bytes], base_url: str) -> None:
             proc.wait(timeout=2.0)
 
 
+def ensure_model_ready(model_path: Path = MODEL_PATH, meta_path: Path = META_PATH) -> int:
+    """Chỉ huấn luyện lại LSTM khi thiếu tệp mô hình hoặc metadata trong models/."""
+    if model_path.is_file() and meta_path.is_file():
+        return 0
+    print("[INFO] Chưa có mô hình gas_lstm_forecast.pt, đang huấn luyện...")
+    train_res = subprocess.run([sys.executable, str(PACKAGE_DIR / "train_gas_lstm.py")], cwd=str(REPO_ROOT))
+    if train_res.returncode != 0:
+        print("[LOI] Huấn luyện LSTM thất bại.")
+    return train_res.returncode
+
+
 def main() -> int:
-    model_path = PACKAGE_DIR / "models" / "gas_lstm_forecast.pt"
-    if not model_path.exists():
-        print("[INFO] Chưa có mô hình gas_lstm_forecast.pt, đang huấn luyện...")
-        train_res = subprocess.run([sys.executable, str(PACKAGE_DIR / "train_gas_lstm.py")], cwd=str(REPO_ROOT))
-        if train_res.returncode != 0:
-            print("[LOI] Huấn luyện LSTM thất bại.")
-            return train_res.returncode
+    rc = ensure_model_ready()
+    if rc != 0:
+        return rc
 
     if is_api_running(DEFAULT_BASE_URL):
         print("[INFO] Đang tắt êm API cũ trên cổng 8000...")

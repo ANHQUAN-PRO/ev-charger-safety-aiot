@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -37,7 +37,12 @@ from ev_monitor.firebase_client import (  # noqa: E402
     normalize_firebase_base_url,
     parse_control_payload,
 )
-from ev_monitor.launcher import request_graceful_shutdown  # noqa: E402
+from ev_monitor.launcher import (  # noqa: E402
+    META_PATH,
+    MODEL_PATH,
+    ensure_model_ready,
+    request_graceful_shutdown,
+)
 from ev_monitor.monitor_engine import (  # noqa: E402
     DEFAULT_META_PATH,
     DEFAULT_MODEL_PATH,
@@ -391,6 +396,21 @@ class TestApiServerLive(unittest.TestCase):
         self.assertNotIn("taskkill", bat_lower)
         self.assertNotIn("netstat", bat_lower)
         self.assertIn("launcher.py", bat_lower)
+
+    def test_launcher_skips_retraining_when_model_exists(self) -> None:
+        self.assertEqual(MODEL_PATH, DEFAULT_MODEL_PATH)
+        self.assertEqual(META_PATH, DEFAULT_META_PATH)
+        with patch("ev_monitor.launcher.subprocess.run") as mock_run:
+            self.assertEqual(ensure_model_ready(), 0)
+            mock_run.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_res = MagicMock()
+            mock_res.returncode = 0
+            with patch("ev_monitor.launcher.subprocess.run", return_value=mock_res) as mock_run:
+                self.assertEqual(ensure_model_ready(Path(tmp) / "missing.pt", META_PATH), 0)
+                mock_run.assert_called_once()
+                self.assertTrue(str(mock_run.call_args.args[0][1]).endswith("train_gas_lstm.py"))
 
 
 class TestCsvAndPyQt5Offscreen(unittest.TestCase):
