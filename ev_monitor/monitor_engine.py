@@ -11,18 +11,30 @@ import io
 import json
 import math
 import os
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 import requests
 import torch
 
+from ev_monitor.firebase_client import (
+    ControlState,
+    FirebaseClient,
+    load_dotenv,
+    parse_control_payload,
+)
+
 DEFAULT_API_URL = "http://127.0.0.1:8000/sensors"
+DEFAULT_DATA_SOURCE = "auto"
 DEFAULT_STUDENT_LABEL = "Võ Anh Quân - 24119180"
+VALID_DATA_SOURCES: tuple[str, ...] = ("auto", "firebase", "local")
+DEFAULT_SENSOR_MAX_AGE_SECONDS = 12.0
 PERIOD_MS = 2000
 STEP_SECONDS = PERIOD_MS / 1000.0
 POINTS = 60
@@ -68,27 +80,50 @@ class AppConfig:
     firebase_url: str
     firebase_id_token: str
     student_label: str
+    data_source: str = DEFAULT_DATA_SOURCE
+
+    @property
+    def use_firebase(self) -> bool:
+        if self.data_source == "local":
+            return False
+        if self.data_source == "firebase":
+            return bool(self.firebase_url)
+        return bool(self.firebase_url)
+
+    @property
+    def controls_api_url(self) -> str:
+        parts = urlsplit(self.api_url)
+        return urlunsplit((parts.scheme, parts.netloc, "/controls", "", ""))
 
     @property
     def source_url(self) -> str:
-        return self.firebase_url or self.api_url
+        return self.firebase_url if self.use_firebase else self.api_url
 
     @property
     def source_label(self) -> str:
-        return "Firebase Realtime DB" if self.firebase_url else "API cảm biến"
+        return "Firebase Realtime DB" if self.use_firebase else "API cục bộ"
+
+    @property
+    def footer_source_label(self) -> str:
+        return "Firebase" if self.use_firebase else "API cục bộ"
 
 
-def load_config() -> AppConfig:
-    """Đọc cấu hình từ biến môi trường; không ghi cứng mật khẩu hay token."""
+def load_config(use_dotenv: bool = True, dotenv_path: Path | None = None) -> AppConfig:
+    """Đọc cấu hình từ biến môi trường (tự nạp .env cục bộ nếu có); không ghi cứng secret."""
+    if use_dotenv:
+        load_dotenv(dotenv_path or (REPO_ROOT / ".env"))
     api_url = os.getenv("EV_API_URL", DEFAULT_API_URL).strip() or DEFAULT_API_URL
     firebase_url = os.getenv("FIREBASE_URL", "").strip()
     firebase_token = os.getenv("FIREBASE_ID_TOKEN", "").strip()
+    raw_source = os.getenv("DATA_SOURCE", DEFAULT_DATA_SOURCE).strip().lower()
+    data_source = raw_source if raw_source in VALID_DATA_SOURCES else DEFAULT_DATA_SOURCE
     student_label = os.getenv("STUDENT_LABEL", DEFAULT_STUDENT_LABEL).strip() or DEFAULT_STUDENT_LABEL
     return AppConfig(
         api_url=api_url,
         firebase_url=firebase_url,
         firebase_id_token=firebase_token,
         student_label=student_label,
+        data_source=data_source,
     )
 
 
@@ -143,20 +178,73 @@ def parse_sensor_payload(data: Any) -> SensorReading:
     )
 
 
-def fetch_sensor_data(config: AppConfig, timeout: tuple[float, float] = (1.0, 1.5)) -> SensorReading:
-    """Lấy một mẫu cảm biến từ API cục bộ hoặc Firebase Realtime Database."""
-    url = config.source_url
-    params: dict[str, str] = {}
-    if config.firebase_url:
-        url = url.rstrip("/")
-        if not url.endswith(".json"):
-            url += ".json"
-        if config.firebase_id_token:
-            params["auth"] = config.firebase_id_token
+def fetch_sensor_data(
+    config: AppConfig,
+    timeout: tuple[float, float] = (2.0, 3.0),
+    max_age_seconds: float = DEFAULT_SENSOR_MAX_AGE_SECONDS,
+    now: float | None = None,
+) -> SensorReading:
+    """Lấy một mẫu cảm biến từ Firebase Realtime Database hoặc API cục bộ."""
+    if config.data_source == "firebase" and not config.firebase_url:
+        raise ValueError("Đã chọn DATA_SOURCE=firebase nhưng chưa đặt FIREBASE_URL")
 
-    response = requests.get(url, params=params, timeout=timeout)
+    if config.use_firebase:
+        client = FirebaseClient(config.firebase_url, config.firebase_id_token, timeout=timeout)
+        payload = client.get_sensors()
+        if payload is None:
+            raise ValueError("Chưa có dữ liệu trên Firebase (/ev_charger/sensors.json)")
+        reading = parse_sensor_payload(payload)
+        if reading.scenario == "fault_api":
+            raise ConnectionError("Nguồn cảm biến đang mô phỏng ngắt kết nối (fault_api)")
+        if reading.timestamp > 0 and max_age_seconds > 0:
+            current = time.time() if now is None else now
+            if (current - reading.timestamp) > max_age_seconds:
+                raise TimeoutError("Dữ liệu Firebase đã cũ, tạm báo mất kết nối")
+        return reading
+
+    response = requests.get(config.api_url, timeout=timeout)
     response.raise_for_status()
     return parse_sensor_payload(response.json())
+
+
+def fetch_controls(
+    config: AppConfig,
+    timeout: tuple[float, float] = (2.0, 3.0),
+) -> ControlState:
+    """Đọc trạng thái 2 thiết bị điều khiển từ Firebase hoặc API cục bộ."""
+    if config.use_firebase:
+        client = FirebaseClient(config.firebase_url, config.firebase_id_token, timeout=timeout)
+        return client.get_controls()
+    response = requests.get(config.controls_api_url, timeout=timeout)
+    response.raise_for_status()
+    return parse_control_payload(response.json())
+
+
+def push_controls(
+    config: AppConfig,
+    state: ControlState,
+    timeout: tuple[float, float] = (2.0, 3.0),
+) -> ControlState:
+    """Ghi trạng thái điều khiển 2 chiều lên Firebase (và phản chiếu về API cục bộ nếu sẵn)."""
+    stamped = ControlState(
+        fan=bool(state.fan),
+        charger_cutoff=bool(state.charger_cutoff),
+        updated_by=state.updated_by or "dashboard",
+        timestamp=state.timestamp if state.timestamp > 0 else time.time(),
+    )
+    if config.use_firebase:
+        client = FirebaseClient(config.firebase_url, config.firebase_id_token, timeout=timeout)
+        saved = client.put_controls(stamped)
+        # Phản chiếu nhanh sang local /controls nếu sensor_api đang chạy để /sim cập nhật tức thì
+        try:
+            requests.post(config.controls_api_url, json=saved.to_dict(), timeout=(0.4, 0.6))
+        except Exception:
+            pass
+        return saved
+
+    response = requests.post(config.controls_api_url, json=stamped.to_dict(), timeout=timeout)
+    response.raise_for_status()
+    return parse_control_payload(response.json().get("controls", stamped.to_dict()))
 
 
 @dataclass(frozen=True)

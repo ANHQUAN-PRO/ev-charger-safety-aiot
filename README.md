@@ -1,46 +1,51 @@
 # Hệ thống giám sát an toàn tủ sạc xe điện (AIoT)
 
-Đồ án mô phỏng học tập bằng Python gồm máy chủ API cục bộ, mô hình LSTM dự báo đa bước nồng độ khí thoát / khói pin và giao diện dashboard Tkinter + Matplotlib sắc nét trên Windows High-DPI.
+Đồ án mô phỏng học tập bằng Python gồm giao diện desktop **PyQt5**, đồng bộ 2 chiều qua **Firebase Realtime Database**, máy chủ API cục bộ kèm trang điều khiển kịch bản `/sim`, và mô hình **LSTM** dự báo đa bước nồng độ khí thoát / khói pin.
 
-> **Lưu ý phạm vi:** Đây là hệ thống mô phỏng phục vụ học tập môn học AIoT. Các ngưỡng cảnh báo (`45 °C`, `80 %`, `400 ppm`) chỉ mang tính minh họa, không thay thế cảm biến hay thiết bị cảnh báo cháy nổ công nghiệp.
+> **Lưu ý phạm vi:** Đây là hệ thống mô phỏng phục vụ học tập môn học IoT/AIoT. Các ngưỡng cảnh báo (`45 °C`, `80 %`, `400 ppm`) chỉ mang tính minh họa, không thay thế cảm biến hay thiết bị cảnh báo cháy nổ công nghiệp.
 
 ## Giao diện minh họa
 
-### Trạng thái bình thường
-![Dashboard bình thường](assets/dashboard_normal.png)
-
-### Cảnh báo sớm từ dự báo LSTM (+12 s)
+### Cảnh báo sớm LSTM (+12 s) và điều khiển thiết bị qua Firebase
 ![Dashboard cảnh báo sớm](assets/dashboard_early_warning.png)
 
-### Trang điều khiển kịch bản `/sim`
+### Trạng thái vận hành bình thường
+![Dashboard bình thường](assets/dashboard_normal.png)
+
+### Trang điều khiển kịch bản `/sim` đồng bộ Firebase
 ![Trang điều khiển kịch bản](assets/simulator_panel.png)
+
+### Kết quả kiểm thử tự động & đánh giá mô hình
+![Kết quả kiểm thử](assets/test_verification.png)
 
 ## Tính năng chính
 
-- **Giám sát 3 đại lượng theo thời gian thực (chu kỳ 2 s):** nhiệt độ khoang sạc (`°C`), độ ẩm khoang sạc (`%`) và khí thoát / khói pin (`ppm`), hiển thị cùng đường ngưỡng tham chiếu trên từng đồ thị.
-- **Dự báo đa bước bằng mô hình LSTM thật (PyTorch CPU):** nhận cửa sổ `12` mẫu (`24 s`), dự báo trước `6` bước (`+12 s`), vẽ đuôi nét đứt màu tím kèm dải sai số mờ `± Test MAE`.
+- **Giao diện PyQt5 sắc nét trên Windows High-DPI:** sử dụng widget chuẩn `QMainWindow`/`QFrame`/`QPushButton` kèm QSS hiện đại, nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg`, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
+- **Đồng bộ 2 chiều Firebase Realtime Database:**
+  - `/ev_charger/sensors.json`: máy chủ `ev_monitor/sensor_api.py` đẩy số đo mới mỗi 2 giây (trừ khi bật kịch bản `fault_api`).
+  - `/ev_charger/controls.json`: 2 nút điều khiển `Quạt hút khí` và `Ngắt nguồn sạc` trên PyQt5 ghi trực tiếp lên Firebase và hiển thị phản hồi trên `/sim`.
+- **Dự báo đa bước bằng mô hình LSTM thật (PyTorch CPU):** nhận cửa sổ `12` mẫu (`24 s`), dự báo trước `6` bước (`+12 s`), vẽ đuôi nét đứt màu tím kèm dải sai số `± Test MAE`.
 - **Cảnh báo 3 cấp:**
   - Xanh (`Bình thường`): giá trị hiện tại và dự báo đều dưới ngưỡng.
   - Vàng (`Cảnh báo sớm`): nồng độ khí hiện tại `< 400 ppm` nhưng giá trị dự báo trong `6` bước tới `>= 400 ppm` (kèm ước tính thời gian vượt ngưỡng `~X s`).
-  - Đỏ (`Cảnh báo` hoặc `Mất dữ liệu`): vượt ngưỡng trực tiếp hoặc API trả lỗi/mất kết nối (giữ nguyên lịch sử đồ thị cũ, không bịa số).
-- **API mô phỏng cục bộ (`ev_monitor/sensor_api.py`):** viết hoàn toàn bằng thư viện chuẩn Python, hỗ trợ 4 kịch bản tại `http://127.0.0.1:8000/sim` (`normal`, `pre_fault`, `spike`, `fault_api` trả HTTP `503`) và nhận dữ liệu ngoài qua `POST /sensors` (tự quay về mô phỏng nếu quá 10 giây không có gói mới).
-- **Ghi nhật ký CSV tự động:** lưu UTF-8 vào `logs/session_YYYYMMDD_HHMMSS.csv` chạy ngầm (không làm rối thanh chân trang).
-- **Tối ưu Windows 11 High-DPI:** bật Per-Monitor DPI Awareness, đồng bộ 1:1 theo pixel thực của Tk Canvas, mặc định mở phóng to toàn màn hình (`zoomed`) và co giãn mượt về `920×580`.
-- **Tự động điều phối 1 chạm:** `start_monitor.bat` gọi `ev_monitor/launcher.py` để tắt êm server cũ qua `POST /sim/shutdown`, chạy nền ẩn cửa sổ, mở trình duyệt `/sim`, mở Dashboard và tự dọn tiến trình sạch khi đóng cửa sổ.
+  - Đỏ (`Cảnh báo` hoặc `Mất dữ liệu`): vượt ngưỡng trực tiếp hoặc mất kết nối (giữ nguyên lịch sử đồ thị cũ, không bịa số).
+- **Ghi nhật ký CSV tự động:** lưu UTF-8 vào `logs/session_YYYYMMDD_HHMMSS.csv` chạy ngầm.
+- **Tự động điều phối 1 chạm:** `start_monitor.bat` gọi `ev_monitor/launcher.py` để tắt êm server cũ qua `POST /sim/shutdown`, chạy nền ẩn cửa sổ, mở trình duyệt `/sim`, mở Dashboard PyQt5 và tự dọn tiến trình sạch khi đóng cửa sổ.
 
-## Endpoint API
+## Endpoint API cục bộ
 
 | Phương thức | Đường dẫn | Chức năng |
 |---|---|---|
-| `GET` | `/sensors` | Trả JSON `temperature`, `humidity`, `gas`, `scenario`, `source`, `timestamp` (trả HTTP `503` khi bật `fault_api`). |
-| `POST` | `/sensors` | Nhận dữ liệu đẩy từ nguồn ngoài (giới hạn 16 KB, từ chối `bool`/`NaN`/`Inf`, tự quay lại kịch bản sau 10 s). |
-| `GET` | `/sim` | Trang web điều khiển 4 kịch bản mô phỏng. |
-| `GET` | `/sim/status` | Trạng thái mô phỏng hiện tại (luôn trả HTTP `200`). |
+| `GET` | `/sensors` | Trả JSON `temperature`, `humidity`, `gas`, `scenario`, `source`, `timestamp` (HTTP `503` khi bật `fault_api`). |
+| `POST` | `/sensors` | Nhận dữ liệu đẩy từ nguồn ngoài (ESP32 hoặc script kiểm thử; tự quay lại kịch bản sau 10 s). |
+| `GET` / `POST` | `/controls` | Đọc hoặc cập nhật trạng thái 2 thiết bị `fan`, `charger_cutoff` (`bool`). |
+| `GET` | `/sim` | Trang web điều khiển 4 kịch bản mô phỏng và xem trạng thái đồng bộ Firebase. |
+| `GET` | `/sim/status` | Trạng thái mô phỏng, kết nối Firebase và thiết bị điều khiển (luôn trả HTTP `200`). |
 | `POST` | `/sim/mode` | Đổi chế độ mô phỏng (`normal`, `pre_fault`, `spike`, `fault_api`). |
 | `POST` | `/sim/shutdown` | Tắt êm server cục bộ (chỉ chấp nhận từ loopback `127.0.0.1` / `::1`). |
 | `GET` | `/health` | Kiểm tra nhanh trạng thái máy chủ. |
 
-Ví dụ payload JSON cho `POST /sensors` (dùng khi kết nối phần cứng như ESP32 hoặc script ngoài):
+Ví dụ payload JSON cho `POST /sensors`:
 
 ```json
 {
@@ -50,19 +55,27 @@ Ví dụ payload JSON cho `POST /sensors` (dùng khi kết nối phần cứng n
 }
 ```
 
+Ví dụ payload JSON cho nút `/ev_charger/controls.json` (`POST /controls`):
+
+```json
+{
+  "fan": true,
+  "charger_cutoff": false,
+  "updated_by": "dashboard"
+}
+```
+
 ## Mô hình LSTM & kết quả đánh giá
 
-Dữ liệu từ `models/gas_lstm_metadata.json` (huấn luyện trên 40 chuỗi thời gian mô phỏng theo quy luật vật lý, chia train/val/test đúng thứ tự thời gian trước khi trượt cửa sổ để tránh rò rỉ tương lai):
+Thông số trích từ `models/gas_lstm_metadata.json` (huấn luyện trên 40 chuỗi thời gian mô phỏng theo quy luật vật lý, chia train/val/test đúng thứ tự thời gian trước khi trượt cửa sổ để tránh rò rỉ tương lai):
 
 | Thông số | Giá trị |
 |---|---|
 | Kiến trúc | `GasLSTM` (`LSTM(1, 48)` → `Linear(48, 32)` → `ReLU` → `Linear(32, 6)`) |
 | Định dạng xuất | `models/gas_lstm_forecast.pt` (`PyTorch 2.16.0+cpu torch.export`) |
-| `WINDOW` | `12` mẫu (`24 s`) |
-| `HORIZON` | `6` bước (`+12 s`) |
+| `WINDOW` / `HORIZON` | `12` mẫu (`24 s`) / `6` bước (`+12 s`) |
 | `OFFSET` / `SCALE` | `279.755646` / `94.072388` |
 | Mẫu train / val / test | `3724` / `798` / `798` |
-| Seed / Thời gian train | `42` / `9.4 s` (CPU) |
 | **Test MAE** | **`9.528 ppm`** |
 | **Test RMSE** | **`22.084 ppm`** |
 
@@ -83,32 +96,33 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-### 2. Chạy nhanh 1 chạm
+### 2. Cấu hình Firebase (tùy chọn)
 
-Bấm đúp tệp **`start_monitor.bat`** tại thư mục gốc repository. Script sẽ tự khởi chạy API nền, mở `http://127.0.0.1:8000/sim` trên trình duyệt, mở Dashboard giám sát và tắt êm API khi bạn đóng Dashboard.
+Sao chép `.env.example` thành `.env` (tệp `.env` đã được bỏ qua trong `.gitignore`, không đưa lên GitHub) và điền `FIREBASE_URL`:
 
-### 3. Chạy từng thành phần (tùy chọn)
-
-```powershell
-# Cửa sổ 1: API & trang mô phỏng /sim
-.\.venv\Scripts\python.exe -m ev_monitor.sensor_api
-
-# Cửa sổ 2: Dashboard Tkinter
-.\.venv\Scripts\python.exe -m ev_monitor.dashboard
+```ini
+DATA_SOURCE=auto
+FIREBASE_URL=https://YOUR-PROJECT-default-rtdb.asia-southeast1.firebasedatabase.app
+FIREBASE_ID_TOKEN=
 ```
 
-Có thể ghi đè cấu hình bằng biến môi trường theo mẫu `.env.example` (`EV_API_URL`, `FIREBASE_URL`, `FIREBASE_ID_TOKEN`, `STUDENT_LABEL`). Không ghi token thật vào mã nguồn hay log.
+Nếu để trống `FIREBASE_URL` hoặc đặt `DATA_SOURCE=local`, hệ thống tự chạy hoàn toàn cục bộ qua API `127.0.0.1:8000`.
 
-### 4. Huấn luyện lại mô hình LSTM
+### 3. Chạy nhanh 1 chạm
+
+Bấm đúp tệp **`start_monitor.bat`** tại thư mục gốc repository. Script sẽ khởi chạy `ev_monitor/sensor_api.py` chạy nền, mở trang `http://127.0.0.1:8000/sim`, mở Dashboard PyQt5 và tự tắt êm server khi đóng cửa sổ.
+
+### 4. Chạy kiểm thử tự động
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+### 5. Huấn luyện lại mô hình LSTM
 
 ```powershell
 .\.venv\Scripts\python.exe -m ev_monitor.train_gas_lstm
-```
-
-### 5. Chạy bộ kiểm thử tự động
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ## Cấu trúc thư mục
@@ -117,20 +131,22 @@ Có thể ghi đè cấu hình bằng biến môi trường theo mẫu `.env.exa
 ev-charger-safety-aiot/
 ├── ev_monitor/
 │   ├── __init__.py
-│   ├── monitor_engine.py        # Cấu hình, validation, nạp/suy luận LSTM, cảnh báo 3 cấp, Live MAE, CSV logger
-│   ├── sensor_api.py            # API HTTP cục bộ, trang /sim tối giản, /sim/shutdown
-│   ├── dashboard.py             # Giao diện Tkinter + Matplotlib High-DPI
+│   ├── firebase_client.py       # Kết nối Firebase Realtime DB REST API & nạp .env
+│   ├── monitor_engine.py        # Cấu hình, validation, nạp/suy luận LSTM, cảnh báo 3 cấp, CSV logger
+│   ├── sensor_api.py            # API HTTP cục bộ, /controls, /sim đồng bộ Firebase, /sim/shutdown
+│   ├── dashboard.py             # Giao diện Desktop PyQt5 + FigureCanvasQTAgg High-DPI
 │   ├── launcher.py              # Trình điều phối sensor_api + /sim + dashboard
 │   └── train_gas_lstm.py        # Huấn luyện GasLSTM trên PyTorch CPU -> torch.export
 ├── models/
-│   ├── gas_lstm_forecast.pt     # Trọng số/đồ thị mô hình LSTM đã huấn luyện
-│   └── gas_lstm_metadata.json   # Thông số chuẩn hóa và MAE/RMSE thực tế
+│   ├── gas_lstm_forecast.pt
+│   └── gas_lstm_metadata.json
 ├── tests/
-│   └── test_ev_monitor.py       # Bộ kiểm thử tự động (unittest)
+│   └── test_ev_monitor.py
 ├── assets/
 │   ├── dashboard_normal.png
 │   ├── dashboard_early_warning.png
-│   └── simulator_panel.png
+│   ├── simulator_panel.png
+│   └── test_verification.png
 ├── .env.example
 ├── .gitignore
 ├── LICENSE

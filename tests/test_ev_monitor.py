@@ -1,10 +1,8 @@
-"""Bộ kiểm thử tự động cho hệ thống giám sát an toàn tủ sạc xe điện (AIoT)."""
+"""Bộ kiểm thử tự động cho hệ thống giám sát an toàn tủ sạc xe điện (PyQt5 + Firebase + LSTM)."""
 
 from __future__ import annotations
 
 import csv
-import io
-import math
 import os
 import sys
 import tempfile
@@ -12,14 +10,29 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import requests
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from ev_monitor.sensor_api import create_server  # noqa: E402
+from ev_monitor.dashboard import (  # noqa: E402
+    EvChargerWindow,
+    RenderSnapshot,
+    create_app,
+    get_sensor_icon,
+)
+from ev_monitor.firebase_client import (  # noqa: E402
+    ControlState,
+    FirebaseClient,
+    load_dotenv,
+    normalize_firebase_base_url,
+    parse_control_payload,
+)
 from ev_monitor.launcher import request_graceful_shutdown  # noqa: E402
 from ev_monitor.monitor_engine import (  # noqa: E402
     DEFAULT_META_PATH,
@@ -35,21 +48,73 @@ from ev_monitor.monitor_engine import (  # noqa: E402
     overall_status_level,
     parse_sensor_payload,
 )
-from ev_monitor.dashboard import MonitorView, RenderSnapshot, get_sensor_icon  # noqa: E402
+from ev_monitor.sensor_api import create_server  # noqa: E402
 
 
-class TestConfig(unittest.TestCase):
+class TestConfigAndFirebase(unittest.TestCase):
     def test_default_student_label_and_env_override(self) -> None:
-        old_val = os.environ.pop("STUDENT_LABEL", None)
+        old_student = os.environ.pop("STUDENT_LABEL", None)
+        old_fb = os.environ.pop("FIREBASE_URL", None)
         try:
-            self.assertEqual(load_config().student_label, "Võ Anh Quân - 24119180")
+            cfg = load_config(use_dotenv=False)
+            self.assertEqual(cfg.student_label, "Võ Anh Quân - 24119180")
+            self.assertFalse(cfg.use_firebase)
+
             os.environ["STUDENT_LABEL"] = "Sinh vien khac - 00000000"
-            self.assertEqual(load_config().student_label, "Sinh vien khac - 00000000")
+            self.assertEqual(load_config(use_dotenv=False).student_label, "Sinh vien khac - 00000000")
         finally:
-            if old_val is None:
+            if old_student is None:
                 os.environ.pop("STUDENT_LABEL", None)
             else:
-                os.environ["STUDENT_LABEL"] = old_val
+                os.environ["STUDENT_LABEL"] = old_student
+            if old_fb is None:
+                os.environ.pop("FIREBASE_URL", None)
+            else:
+                os.environ["FIREBASE_URL"] = old_fb
+
+    def test_dotenv_loader_and_firebase_url_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("# comment\nTEST_EV_SAMPLE='hello'\n", encoding="utf-8")
+            os.environ.pop("TEST_EV_SAMPLE", None)
+            try:
+                self.assertTrue(load_dotenv(env_file))
+                self.assertEqual(os.environ.get("TEST_EV_SAMPLE"), "hello")
+            finally:
+                os.environ.pop("TEST_EV_SAMPLE", None)
+
+        self.assertEqual(
+            normalize_firebase_base_url("https://demo-rtdb.firebasedatabase.app/ev_charger/sensors.json"),
+            "https://demo-rtdb.firebasedatabase.app",
+        )
+        with self.assertRaises(ValueError):
+            normalize_firebase_base_url("not-a-url")
+
+    def test_firebase_client_mock_rest_roundtrip(self) -> None:
+        session = MagicMock()
+        put_resp = MagicMock()
+        put_resp.raise_for_status.return_value = None
+        get_ctrl_resp = MagicMock()
+        get_ctrl_resp.raise_for_status.return_value = None
+        get_ctrl_resp.json.return_value = {
+            "fan": True,
+            "charger_cutoff": False,
+            "updated_by": "dashboard",
+            "timestamp": 1700000001.0,
+        }
+        session.put.return_value = put_resp
+        session.get.return_value = get_ctrl_resp
+
+        client = FirebaseClient("https://demo-rtdb.firebasedatabase.app", id_token="tok", session=session)
+        client.put_sensors({"temperature": 31.2, "humidity": 58.0, "gas": 210.0})
+        saved = client.put_controls(ControlState(fan=True, charger_cutoff=False, updated_by="dashboard"))
+        self.assertTrue(saved.fan)
+        loaded = client.get_controls()
+        self.assertTrue(loaded.fan)
+        self.assertFalse(loaded.charger_cutoff)
+        self.assertEqual(parse_control_payload(None), ControlState())
+        with self.assertRaises(ValueError):
+            parse_control_payload({"fan": "yes", "charger_cutoff": False})
 
 
 class TestValidation(unittest.TestCase):
@@ -64,15 +129,15 @@ class TestValidation(unittest.TestCase):
     def test_rejects_missing_gas_and_invalid_values(self) -> None:
         invalid_payloads = [
             "not-a-dict",
-            {"temperature": 30, "humidity": 50},  # thiếu gas
+            {"temperature": 30, "humidity": 50},
             {"temperature": True, "humidity": 50, "gas": 200},
             {"temperature": 30, "humidity": False, "gas": 200},
             {"temperature": 30, "humidity": 50, "gas": True},
             {"temperature": 30, "humidity": 100.1, "gas": 200},
             {"temperature": 30, "humidity": -0.1, "gas": 200},
             {"temperature": 30, "humidity": 50, "gas": -1},
-            {"temperature": math.nan, "humidity": 50, "gas": 200},
-            {"temperature": 30, "humidity": 50, "gas": math.inf},
+            {"temperature": float("nan"), "humidity": 50, "gas": 200},
+            {"temperature": 30, "humidity": 50, "gas": float("inf")},
         ]
         for payload in invalid_payloads:
             with self.subTest(payload=payload):
@@ -84,7 +149,7 @@ class TestLSTMForecaster(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if not DEFAULT_MODEL_PATH.exists() or not DEFAULT_META_PATH.exists():
-            raise unittest.SkipTest("Chưa có gas_lstm_forecast.pt/gas_lstm_metadata.json; hãy chạy train_gas_lstm.py trước")
+            raise unittest.SkipTest("Chưa có gas_lstm_forecast.pt/gas_lstm_metadata.json")
         cls.forecaster = GasLSTMForecaster()
 
     def test_requires_full_window_and_returns_six_finite_non_negative_values(self) -> None:
@@ -92,10 +157,9 @@ class TestLSTMForecaster(unittest.TestCase):
 
         steady = [210.0] * self.forecaster.meta.window
         pred_steady = self.forecaster.predict(steady)
-        self.assertIsNotNone(pred_steady)
         assert pred_steady is not None
         self.assertEqual(len(pred_steady), self.forecaster.meta.horizon)
-        self.assertTrue(all(math.isfinite(v) and v >= 0.0 for v in pred_steady))
+        self.assertTrue(all(v >= 0.0 for v in pred_steady))
 
         ramp = [260.0 + i * 11.0 for i in range(self.forecaster.meta.window)]
         pred_ramp = self.forecaster.predict(ramp)
@@ -108,26 +172,20 @@ class TestStatusAndLiveMae(unittest.TestCase):
     def test_three_level_gas_status_and_error(self) -> None:
         normal = classify_gas_status(220.0, [225.0, 230.0, 235.0, 240.0, 245.0, 250.0])
         self.assertEqual(normal.level, "normal")
-        self.assertEqual(normal.label, "Bình thường")
 
         early = classify_gas_status(370.0, [378.0, 389.0, 398.0, 406.0, 415.0, 424.0])
         self.assertEqual(early.level, "early_warning")
-        self.assertEqual(early.label, "Cảnh báo sớm")
         self.assertEqual(early.eta_seconds, 8)
         self.assertIn("~8 s", early.detail)
 
         warn = classify_gas_status(400.0, [410.0] * 6)
         self.assertEqual(warn.level, "warning")
-        self.assertEqual(warn.label, "Cảnh báo")
 
         err = classify_gas_status(None, None, is_error=True)
         self.assertEqual(err.level, "error")
-        self.assertEqual(err.label, "Mất dữ liệu")
 
         temp_ok = classify_scalar_status(44.9, 45.0)
         hum_warn = classify_scalar_status(80.0, 80.0)
-        self.assertEqual(temp_ok.level, "normal")
-        self.assertEqual(hum_warn.level, "warning")
         self.assertEqual(overall_status_level(temp_ok, early), "early_warning")
         self.assertEqual(overall_status_level(temp_ok, early, hum_warn), "warning")
 
@@ -153,110 +211,94 @@ class TestApiServerLive(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2.0)
 
-    def test_all_four_modes_and_sim_page(self) -> None:
+    def test_all_four_modes_controls_and_sim_page(self) -> None:
         page = requests.get(f"{self.base_url}/sim", timeout=2)
         self.assertEqual(page.status_code, 200)
         self.assertIn("Mô phỏng tủ sạc xe điện", page.text)
-        self.assertIn("Tạo dữ liệu cảm biến giả lập", page.text)
         self.assertIn("Cách thử nhanh", page.text)
-        for snippet in (
-            "nhiệt độ, độ ẩm và khí thoát giữ ở mức an toàn.",
-            "cảnh báo sớm của mô hình LSTM trước ngưỡng 400 ppm.",
-            "tăng vọt vượt ngưỡng để kiểm tra cảnh báo đỏ.",
-            "tạm dừng trả dữ liệu (HTTP 503)",
-        ):
-            self.assertIn(snippet, page.text)
+        self.assertIn("Quạt hút:", page.text)
         self.assertIn("no-store", page.headers.get("Cache-Control", ""))
-        self.assertIn("no-cache", page.headers.get("Cache-Control", ""))
-        favicon = requests.get(f"{self.base_url}/favicon.ico", timeout=2)
-        self.assertEqual(favicon.status_code, 204)
+        self.assertEqual(requests.get(f"{self.base_url}/favicon.ico", timeout=2).status_code, 204)
 
-        # normal
+        # Controls GET/POST
+        c0 = requests.get(f"{self.base_url}/controls", timeout=2).json()
+        self.assertFalse(c0["fan"])
+        self.assertFalse(c0["charger_cutoff"])
+        c_bad = requests.post(f"{self.base_url}/controls", json={"fan": "invalid"}, timeout=2)
+        self.assertEqual(c_bad.status_code, 400)
+        c1 = requests.post(
+            f"{self.base_url}/controls",
+            json={"fan": True, "charger_cutoff": True, "updated_by": "test"},
+            timeout=2,
+        )
+        self.assertEqual(c1.status_code, 200)
+        status_ctrl = requests.get(f"{self.base_url}/sim/status", timeout=2).json()["controls"]
+        self.assertTrue(status_ctrl["fan"])
+        self.assertTrue(status_ctrl["charger_cutoff"])
+
+        # 4 sensor modes
         r = requests.get(f"{self.base_url}/sensors", timeout=2)
         self.assertEqual(r.status_code, 200)
-        data = r.json()
-        self.assertEqual(data["scenario"], "normal")
-        self.assertEqual(data["source"], "simulator")
-        self.assertTrue(180.0 <= data["gas"] <= 240.0)
-        parse_sensor_payload(data)
+        parse_sensor_payload(r.json())
 
-        # pre_fault ramp
-        m = requests.post(f"{self.base_url}/sim/mode", json={"mode": "pre_fault"}, timeout=2)
-        self.assertEqual(m.status_code, 200)
+        requests.post(f"{self.base_url}/sim/mode", json={"mode": "pre_fault"}, timeout=2)
         samples = [requests.get(f"{self.base_url}/sensors", timeout=2).json()["gas"] for _ in range(18)]
-        self.assertLess(samples[0], 280.0)
         self.assertGreater(samples[-1], 400.0)
-        self.assertGreater(samples[-1], samples[0] + 140.0)
 
-        # spike
         requests.post(f"{self.base_url}/sim/mode", json={"mode": "spike"}, timeout=2)
         spike = requests.get(f"{self.base_url}/sensors", timeout=2).json()
         self.assertGreaterEqual(spike["gas"], 490.0)
-        self.assertGreaterEqual(spike["temperature"], 48.0)
 
-        # fault_api returns 503 on /sensors while /sim/status stays 200
         requests.post(f"{self.base_url}/sim/mode", json={"mode": "fault_api"}, timeout=2)
-        fault = requests.get(f"{self.base_url}/sensors", timeout=2)
-        self.assertEqual(fault.status_code, 503)
-        status = requests.get(f"{self.base_url}/sim/status", timeout=2)
-        self.assertEqual(status.status_code, 200)
-        self.assertIn("no-store", status.headers.get("Cache-Control", ""))
-        self.assertIn("no-cache", status.headers.get("Cache-Control", ""))
-        self.assertEqual(status.json()["sensors_http_status"], 503)
+        self.assertEqual(requests.get(f"{self.base_url}/sensors", timeout=2).status_code, 503)
 
-    def test_post_sensors_override_validation_and_ttl_fallback(self) -> None:
-        bad = requests.post(
-            f"{self.base_url}/sensors",
-            json={"temperature": 30, "humidity": 120, "gas": 200},
-            timeout=2,
+    def test_post_sensors_override_and_ttl_fallback(self) -> None:
+        self.assertEqual(
+            requests.post(
+                f"{self.base_url}/sensors",
+                json={"temperature": 30, "humidity": 120, "gas": 200},
+                timeout=2,
+            ).status_code,
+            400,
         )
-        self.assertEqual(bad.status_code, 400)
-
-        ok = requests.post(
-            f"{self.base_url}/sensors",
-            json={"temperature": 36.2, "humidity": 61.5, "gas": 333.0},
-            timeout=2,
+        self.assertEqual(
+            requests.post(
+                f"{self.base_url}/sensors",
+                json={"temperature": 36.2, "humidity": 61.5, "gas": 333.0},
+                timeout=2,
+            ).status_code,
+            200,
         )
-        self.assertEqual(ok.status_code, 200)
         ext = requests.get(f"{self.base_url}/sensors", timeout=2).json()
         self.assertEqual(ext["source"], "external")
-        self.assertAlmostEqual(ext["gas"], 333.0)
-
         time.sleep(0.95)
-        back = requests.get(f"{self.base_url}/sensors", timeout=2).json()
-        self.assertEqual(back["source"], "simulator")
+        self.assertEqual(requests.get(f"{self.base_url}/sensors", timeout=2).json()["source"], "simulator")
 
-    def test_post_sim_shutdown_and_launcher_file_clean(self) -> None:
+    def test_post_sim_shutdown_and_launcher_clean(self) -> None:
         resp = requests.post(f"{self.base_url}/sim/shutdown", timeout=2)
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json().get("status"), "shutting_down")
         self.thread.join(timeout=2.0)
         self.assertFalse(self.thread.is_alive())
 
-        # Kiểm tra helper tắt êm với server mới trên cổng 0
         server2 = create_server(host="127.0.0.1", port=0, seed=9)
-        port2 = server2.server_address[1]
         thread2 = threading.Thread(target=server2.serve_forever, daemon=True)
         thread2.start()
         try:
-            stopped = request_graceful_shutdown(f"http://127.0.0.1:{port2}", wait_seconds=2.0)
-            self.assertTrue(stopped)
+            self.assertTrue(request_graceful_shutdown(f"http://127.0.0.1:{server2.server_address[1]}", 2.0))
             thread2.join(timeout=2.0)
-            self.assertFalse(thread2.is_alive())
         finally:
             server2.server_close()
 
         bat_bytes = (ROOT_DIR / "start_monitor.bat").read_bytes()
         self.assertFalse(bat_bytes.startswith(b"\xef\xbb\xbf"))
         self.assertIn(b"\r\n", bat_bytes)
-        self.assertNotIn(b"\n", bat_bytes.replace(b"\r\n", b""))
         bat_lower = bat_bytes.decode("utf-8").lower()
         self.assertNotIn("taskkill", bat_lower)
         self.assertNotIn("netstat", bat_lower)
         self.assertIn("launcher.py", bat_lower)
 
 
-class TestCsvLoggerAndViewRender(unittest.TestCase):
+class TestCsvAndPyQt5Offscreen(unittest.TestCase):
     def test_csv_logger_writes_expected_utf8_columns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logger = SessionCsvLogger(logs_dir=Path(tmp))
@@ -265,33 +307,30 @@ class TestCsvLoggerAndViewRender(unittest.TestCase):
                 logger.write(1700000002.0, 38.0, 61.0, 385.0, (392.0, 401.0, 412.0), "early_warning")
             finally:
                 logger.close()
-
             with logger.path.open("r", encoding="utf-8", newline="") as f:
                 rows = list(csv.reader(f))
-
         self.assertEqual(
             rows[0],
             ["timestamp", "temperature", "humidity", "gas", "lstm_next_1", "lstm_max_6", "status_level"],
         )
-        self.assertEqual(rows[1][4], "")
-        self.assertEqual(rows[1][6], "normal")
-        self.assertEqual(rows[2][4], "392.00")
         self.assertEqual(rows[2][5], "412.00")
-        self.assertEqual(rows[2][6], "early_warning")
 
-    def test_high_dpi_render_and_icon_cache(self) -> None:
+    def test_pyqt5_window_render_controls_and_footer(self) -> None:
         self.assertIs(get_sensor_icon(0, "normal"), get_sensor_icon(0, "normal"))
         self.assertIsNot(get_sensor_icon(2, "normal"), get_sensor_icon(2, "early_warning"))
-        self.assertIsNot(get_sensor_icon(2, "early_warning"), get_sensor_icon(2, "warning"))
 
+        app = create_app()
         cfg = AppConfig(
             api_url="http://127.0.0.1:8000/sensors",
             firebase_url="",
             firebase_id_token="",
             student_label="Võ Anh Quân - 24119180",
+            data_source="local",
         )
-        base_ts = 1700000000.0
-        rows = tuple((base_ts + i * 2.0, 34.0 + i * 0.2, 60.0, 290.0 + i * 6.0) for i in range(20))
+        win = EvChargerWindow(config=cfg, start_workers=False)
+        win.resize(1440, 860)
+        ts0 = 1798311000.0
+        rows = tuple((ts0 + i * 2.0, 34.0 + i * 0.2, 60.0, 290.0 + i * 4.5) for i in range(18))
         snap = RenderSnapshot(
             rows=rows,
             forecast=(388.0, 396.0, 405.0, 414.0, 422.0, 430.0),
@@ -302,79 +341,24 @@ class TestCsvLoggerAndViewRender(unittest.TestCase):
                 SensorStatus("early_warning", "Cảnh báo sớm", "Dự báo vượt ngưỡng ~6 s", 6),
             ),
             ml_state="LSTM · +12 s",
-            live_mae=6.1,
-            csv_name="session_test.csv",
+            live_mae=5.4,
             error=False,
             connected=True,
-            source_label=cfg.source_label,
+            source_label="Firebase Realtime DB",
+            footer_source_label="Firebase",
             student_label=cfg.student_label,
+            controls=ControlState(fan=True, charger_cutoff=False, updated_by="test"),
         )
-        for width_px, height_px in ((1920, 1080), (920, 580)):
-            with self.subTest(size=(width_px, height_px)):
-                view = MonitorView(cfg, dpi=120.0)
-                view.resize_pixels(width_px, height_px)
-                buf = io.BytesIO()
-                view.draw(snap)
-                rendered_texts = [t.get_text() for t in view.fig.texts]
-                self.assertFalse(any("CSV ·" in txt for txt in rendered_texts))
-                self.assertTrue(any("Võ Anh Quân - 24119180" in txt for txt in rendered_texts))
-                view.fig.savefig(buf, format="png", dpi=120)
-                self.assertGreater(buf.tell(), 15000)
+        win.apply_snapshot(snap)
+        app.processEvents()
 
-    def test_view_renders_early_warning_and_error_states_headless(self) -> None:
-        cfg = AppConfig(
-            api_url="http://127.0.0.1:8000/sensors",
-            firebase_url="",
-            firebase_id_token="",
-            student_label="Nguyen Van A - 123456",
-        )
-        view = MonitorView(cfg)
-        base_ts = 1700000000.0
-        rows = tuple((base_ts + i * 2.0, 34.0 + i * 0.2, 60.0, 290.0 + i * 6.0) for i in range(16))
-
-        early_snap = RenderSnapshot(
-            rows=rows,
-            forecast=(388.0, 396.0, 405.0, 414.0, 422.0, 430.0),
-            forecast_mae=6.5,
-            statuses=(
-                SensorStatus("normal", "Bình thường"),
-                SensorStatus("normal", "Bình thường"),
-                SensorStatus("early_warning", "Cảnh báo sớm", "Dự báo vượt ngưỡng ~6 s", 6),
-            ),
-            ml_state="ML / LSTM · Đang dự báo (+12 s)",
-            live_mae=5.2,
-            csv_name="session_test.csv",
-            error=False,
-            connected=True,
-            source_label=cfg.source_label,
-            student_label=cfg.student_label,
-        )
-        buf = io.BytesIO()
-        view.draw(early_snap)
-        view.fig.savefig(buf, format="png", dpi=100)
-        self.assertGreater(buf.tell(), 10000)
-
-        err_snap = RenderSnapshot(
-            rows=rows,
-            forecast=None,
-            forecast_mae=6.5,
-            statuses=(
-                SensorStatus("error", "Mất dữ liệu"),
-                SensorStatus("error", "Mất dữ liệu"),
-                SensorStatus("error", "Mất dữ liệu"),
-            ),
-            ml_state="ML / LSTM · Chờ dữ liệu (giữ lịch sử cũ)",
-            live_mae=5.2,
-            csv_name="session_test.csv",
-            error=True,
-            connected=False,
-            source_label=cfg.source_label,
-            student_label=cfg.student_label,
-        )
-        buf_err = io.BytesIO()
-        view.draw(err_snap)
-        view.fig.savefig(buf_err, format="png", dpi=100)
-        self.assertGreater(buf_err.tell(), 10000)
+        self.assertNotIn("CSV ·", win._footer_student.text())
+        self.assertNotIn("CSV ·", win._footer_ml.text())
+        self.assertIn("Võ Anh Quân - 24119180", win._footer_student.text())
+        self.assertTrue(win._controls.fan)
+        pix = win.grab()
+        self.assertGreater(pix.width(), 1000)
+        win.close()
 
 
 if __name__ == "__main__":

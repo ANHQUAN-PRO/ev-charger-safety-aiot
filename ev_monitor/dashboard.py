@@ -1,38 +1,54 @@
-"""Giao diện Dashboard giám sát an toàn tủ sạc xe điện (AIoT).
+"""Giao diện Desktop PyQt5 giám sát an toàn tủ sạc xe điện (AIoT).
 
-Bố cục bám sát AIoT_1050.png (header tối, 3 thẻ trái, 3 dạng sóng phải, footer gọn),
-tối ưu High-DPI cho Windows 11, dùng bộ icon duotone/flat vẽ bằng Pillow supersampling,
-đường ngưỡng, đuôi dự báo LSTM 6 bước (+12 s), Live MAE và ghi log CSV UTF-8.
+Dùng widget chuẩn PyQt5 + QSS hiện đại, nhúng 3 đồ thị Matplotlib qua FigureCanvasQTAgg,
+tách luồng đọc/ghi mạng nền để không đơ UI khi mất kết nối, hỗ trợ đồng bộ 2 chiều
+Firebase Realtime Database / API cục bộ và dự báo đa bước LSTM (+12 s).
 
-Đây là hệ thống mô phỏng học tập AIoT; không thay thế thiết bị cảnh báo an toàn thật.
+Đây là hệ thống mô phỏng học tập AIoT; không thay thế thiết bị cảnh báo cháy nổ thật.
 """
 
 from __future__ import annotations
 
-import ctypes
 import math
-import queue
+import os
 import sys
 import threading
 import time
-import tkinter as tk
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import matplotlib
 import numpy as np
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import PyQt5
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
-from matplotlib.patches import Circle, FancyBboxPatch
 from matplotlib.ticker import FuncFormatter, MaxNLocator
-from matplotlib.transforms import Affine2D
-from PIL import Image, ImageDraw, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageOps
 
-# Đảm bảo chữ và đường cong sắc nét tối đa trên mọi mức DPI
+# Fix PyQt5 5.15.x không tự tìm được thư mục plugins khi đường dẫn chứa ký tự Unicode (vd "Năm 3")
+_QT_PLUGINS_DIR = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins"
+if _QT_PLUGINS_DIR.is_dir():
+    os.environ.setdefault("QT_PLUGIN_PATH", str(_QT_PLUGINS_DIR))
+    _QT_PLATFORMS_DIR = _QT_PLUGINS_DIR / "platforms"
+    if _QT_PLATFORMS_DIR.is_dir():
+        os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(_QT_PLATFORMS_DIR))
+
+from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QFont, QIcon, QImage, QPixmap
+from PyQt5.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
 matplotlib.rcParams["text.antialiased"] = True
 matplotlib.rcParams["path.simplify"] = False
 
@@ -40,12 +56,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from ev_monitor.firebase_client import ControlState  # noqa: E402
 from ev_monitor.monitor_engine import (  # noqa: E402
-    PACKAGE_DIR,
-    REPO_ROOT,
     HORIZON,
+    PACKAGE_DIR,
     PERIOD_MS,
     POINTS,
+    REPO_ROOT,
     SENSORS,
     STEP_SECONDS,
     WINDOW,
@@ -56,59 +73,32 @@ from ev_monitor.monitor_engine import (  # noqa: E402
     SessionCsvLogger,
     classify_gas_status,
     classify_scalar_status,
+    fetch_controls,
     fetch_sensor_data,
     load_config,
     overall_status_level,
+    push_controls,
 )
 
+FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
-def enable_windows_dpi_awareness() -> None:
-    """Bật Per-Monitor DPI Awareness trên Windows trước khi khởi tạo tk.Tk()."""
-    if sys.platform != "win32":
-        return
-    try:
-        shcore = ctypes.windll.shcore
-        try:
-            shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-
-
-def _resolve_font_family() -> str:
-    if sys.platform == "win32":
-        try:
-            from matplotlib import font_manager
-
-            if any(f.name == "Segoe UI" for f in font_manager.fontManager.ttflist):
-                return "Segoe UI"
-        except Exception:
-            pass
-    return "DejaVu Sans"
-
-
-FONT_FAMILY = _resolve_font_family()
-
-# Bảng màu đồng bộ baseline AIoT_1050.png
+# Bảng màu đồng bộ
 BG = "#EFF4F9"
 WHITE = "#FFFFFF"
-NAVY = "#102C46"
+NAVY = "#0F2942"
 INK = "#142D46"
 MUTED = "#526981"
-BORDER = "#DBE4ED"
+BORDER = "#DFE8F0"
+FOOTER_BORDER = "#DBE4ED"
 GREEN, GREEN_BG = "#087A56", "#E6F7F0"
 AMBER, AMBER_BG = "#B45309", "#FEF3C7"
 RED, RED_BG = "#C43445", "#FDE9ED"
 ORANGE, BLUE, TEAL, PURPLE = "#EB6B27", "#2479DE", "#009381", "#7852CA"
 
-_ICON_CACHE: dict[tuple[int, str], Image.Image] = {}
-_LOGO_CACHE: dict[str, Image.Image] = {}
 _SUPERSAMPLE = 256
 _FINAL_ICON_PX = 128
+_ICON_CACHE: dict[tuple[int, str], Image.Image] = {}
+_LOGO_CACHE: dict[str, Image.Image] = {}
 
 
 @dataclass(frozen=True)
@@ -119,11 +109,12 @@ class RenderSnapshot:
     statuses: tuple[SensorStatus, SensorStatus, SensorStatus]
     ml_state: str
     live_mae: float | None
-    csv_name: str
     error: bool
     connected: bool
     source_label: str
+    footer_source_label: str
     student_label: str
+    controls: ControlState = ControlState()
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
@@ -162,7 +153,12 @@ def _stroke_smooth_polyline(
 
 def build_logo(logo_path: Path | None = None) -> Image.Image:
     """Ưu tiên nạp logo.png cắt tròn; không có thì vẽ logo sạc EV gradient supersampling."""
-    target = logo_path or (PACKAGE_DIR / "logo.png" if (PACKAGE_DIR / "logo.png").exists() else REPO_ROOT / "assets" / "logo.png")
+    default_target = (
+        PACKAGE_DIR / "logo.png"
+        if (PACKAGE_DIR / "logo.png").exists()
+        else REPO_ROOT / "assets" / "logo.png"
+    )
+    target = logo_path or default_target
     cache_key = str(target)
     if cache_key in _LOGO_CACHE:
         return _LOGO_CACHE[cache_key]
@@ -170,7 +166,11 @@ def build_logo(logo_path: Path | None = None) -> Image.Image:
     if target.exists():
         try:
             with Image.open(target) as img:
-                im = ImageOps.fit(img.convert("RGBA"), (_SUPERSAMPLE, _SUPERSAMPLE), method=Image.Resampling.LANCZOS)
+                im = ImageOps.fit(
+                    img.convert("RGBA"),
+                    (_SUPERSAMPLE, _SUPERSAMPLE),
+                    method=Image.Resampling.LANCZOS,
+                )
             mask = Image.new("L", (_SUPERSAMPLE, _SUPERSAMPLE), 0)
             ImageDraw.Draw(mask).ellipse((4, 4, _SUPERSAMPLE - 4, _SUPERSAMPLE - 4), fill=255)
             out = Image.composite(im, Image.new("RGBA", im.size, (0, 0, 0, 0)), mask)
@@ -183,30 +183,22 @@ def build_logo(logo_path: Path | None = None) -> Image.Image:
     s = _SUPERSAMPLE
     yy, xx = np.mgrid[0:s, 0:s]
     t = np.clip((xx + yy) / (2.0 * (s - 1)), 0.0, 1.0)
-    c1 = np.array([14, 165, 164], dtype=np.float32)   # #0EA5A4 xanh ngọc
-    c2 = np.array([29, 78, 216], dtype=np.float32)    # #1D4ED8 xanh dương
+    c1 = np.array([14, 165, 164], dtype=np.float32)
+    c2 = np.array([29, 78, 216], dtype=np.float32)
     rgb = (c1 * (1.0 - t[..., None]) + c2 * t[..., None]).astype(np.uint8)
     alpha = np.full((s, s, 1), 255, dtype=np.uint8)
     grad = Image.fromarray(np.concatenate([rgb, alpha], axis=-1), mode="RGBA")
 
     canvas = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    # Viền sáng mảnh ngoài cùng
-    outer_ring = ImageDraw.Draw(canvas)
-    outer_ring.ellipse((4, 4, s - 4, s - 4), fill=(94, 234, 212, 120))
-
-    # Vòng tròn gradient chính
+    ImageDraw.Draw(canvas).ellipse((4, 4, s - 4, s - 4), fill=(94, 234, 212, 120))
     mask = Image.new("L", (s, s), 0)
     ImageDraw.Draw(mask).ellipse((14, 14, s - 14, s - 14), fill=255)
     canvas = Image.composite(grad, canvas, mask)
 
     draw = ImageDraw.Draw(canvas)
-    # Viền trắng mờ tinh tế bên trong
-    draw.ellipse((24, 24, s - 24, s - 24), outline=(255, 255, 255, 125), width=5)
-
-    # Tia sét sạc xe điện cân tâm, có bóng đổ nhẹ
+    draw.ellipse((24, 24, s - 24, s - 24), outline=(255, 255, 255, 130), width=5)
     bolt = [(142, 48), (78, 138), (124, 138), (108, 208), (178, 114), (132, 114)]
-    shadow = [(x + 2, y + 6) for x, y in bolt]
-    draw.polygon(shadow, fill=(15, 23, 42, 70))
+    draw.polygon([(x + 2, y + 6) for x, y in bolt], fill=(15, 23, 42, 70))
     draw.polygon(bolt, fill=(255, 255, 255, 255))
 
     out = canvas.resize((_FINAL_ICON_PX, _FINAL_ICON_PX), Image.Resampling.LANCZOS)
@@ -218,9 +210,12 @@ def _draw_pastel_base(bg_hex: str, ring_hex: str) -> tuple[Image.Image, ImageDra
     s = _SUPERSAMPLE
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    bg_rgb = _hex_to_rgb(bg_hex)
-    ring_rgb = _hex_to_rgb(ring_hex)
-    draw.ellipse((8, 8, s - 8, s - 8), fill=(*bg_rgb, 255), outline=(*ring_rgb, 255), width=6)
+    draw.ellipse(
+        (8, 8, s - 8, s - 8),
+        fill=(*_hex_to_rgb(bg_hex), 255),
+        outline=(*_hex_to_rgb(ring_hex), 255),
+        width=6,
+    )
     return img, draw
 
 
@@ -235,22 +230,14 @@ def _render_thermometer(tone: str) -> Image.Image:
         mercury_top = 104
 
     white = (255, 255, 255, 255)
-    # Viền ngoài thân và bầu nhiệt kế (vẽ trước để tạo hình liền mạch)
     draw.rounded_rectangle((100, 48, 140, 168), radius=20, fill=white, outline=accent, width=10)
     draw.ellipse((84, 134, 156, 206), fill=white, outline=accent, width=10)
-    # Che đường nối giữa thân và bầu
     draw.rectangle((110, 132, 130, 168), fill=white)
-
-    # Cột và bầu thủy ngân bên trong
     draw.rounded_rectangle((113, mercury_top, 127, 174), radius=7, fill=accent)
     draw.ellipse((98, 148, 142, 192), fill=accent)
-    # Chấm bóng sáng trên bầu thủy ngân
     draw.ellipse((106, 156, 118, 168), fill=(255, 255, 255, 165))
-
-    # 3 vạch chia mảnh gọn bên phải
     for y_tick, length in ((72, 22), (96, 15), (120, 22)):
         _stroke_smooth_polyline(draw, [(154, y_tick), (154 + length, y_tick)], accent, 9)
-
     return img.resize((_FINAL_ICON_PX, _FINAL_ICON_PX), Image.Resampling.LANCZOS)
 
 
@@ -264,11 +251,7 @@ def _render_droplet(tone: str) -> Image.Image:
         main = (*_hex_to_rgb("#2563EB"), 255)
         dark = (*_hex_to_rgb("#1D4ED8"), 255)
 
-    # Đường Bezier đối xứng chuẩn giọt nước (vẽ ở 256×256 để mượt tối đa)
-    top = (128.0, 48.0)
-    right = (182.0, 148.0)
-    bottom = (128.0, 206.0)
-    left = (74.0, 148.0)
+    top, right, bottom, left = (128.0, 48.0), (182.0, 148.0), (128.0, 206.0), (74.0, 148.0)
     drop_pts = (
         _bezier_points(top, (144.0, 74.0), (182.0, 114.0), right, 32)
         + _bezier_points(right, (182.0, 182.0), (159.0, 206.0), bottom, 28)
@@ -277,20 +260,16 @@ def _render_droplet(tone: str) -> Image.Image:
     )
     draw.polygon(drop_pts, fill=main)
 
-    # Mảng đổ bóng duotone nhẹ ở góc dưới phải
     shade = Image.new("RGBA", (_SUPERSAMPLE, _SUPERSAMPLE), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shade)
-    sd.ellipse((116, 112, 224, 224), fill=(*dark[:3], 85))
+    ImageDraw.Draw(shade).ellipse((116, 112, 224, 224), fill=(*dark[:3], 85))
     mask = Image.new("L", (_SUPERSAMPLE, _SUPERSAMPLE), 0)
     ImageDraw.Draw(mask).polygon(drop_pts, fill=255)
     img = Image.composite(Image.alpha_composite(img, shade), img, mask)
 
-    # Vệt phản quang trắng mờ tinh tế bên trái
     draw = ImageDraw.Draw(img)
     sheen = _bezier_points((96.0, 140.0), (95.0, 158.0), (103.0, 174.0), (118.0, 181.0), 24)
     _stroke_smooth_polyline(draw, sheen, (255, 255, 255, 195), 10)
     draw.ellipse((100, 116, 112, 128), fill=(255, 255, 255, 185))
-
     return img.resize((_FINAL_ICON_PX, _FINAL_ICON_PX), Image.Resampling.LANCZOS)
 
 
@@ -308,7 +287,6 @@ def _render_gas(tone: str) -> Image.Image:
         accent = (*_hex_to_rgb("#0D9488"), 255)
         soft = (*_hex_to_rgb("#14B8A6"), 150)
 
-    # Ba dải luồng khí / khói uốn mềm cân tâm
     top_wave = (
         _bezier_points((62, 98), (94, 98), (118, 98), (140, 98), 16)
         + _bezier_points((140, 98), (168, 98), (170, 62), (142, 62), 28)
@@ -324,15 +302,11 @@ def _render_gas(tone: str) -> Image.Image:
         + _bezier_points((154, 166), (182, 166), (180, 198), (154, 198), 28)
         + _bezier_points((154, 198), (142, 198), (138, 190), (138, 185), 12)
     )
-
     _stroke_smooth_polyline(draw, top_wave, accent, 14)
     _stroke_smooth_polyline(draw, mid_wave, accent, 14)
     _stroke_smooth_polyline(draw, bot_wave, soft, 13)
-
-    # Hai hạt khói nhỏ cân đối tạo nét hiện đại
     draw.ellipse((68, 68, 86, 86), fill=soft)
     draw.ellipse((190, 158, 204, 172), fill=soft)
-
     return img.resize((_FINAL_ICON_PX, _FINAL_ICON_PX), Image.Resampling.LANCZOS)
 
 
@@ -347,224 +321,281 @@ def get_sensor_icon(idx: int, level: str) -> Image.Image:
     key = (idx, tone)
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
-    if idx == 0:
-        icon = _render_thermometer(tone)
-    elif idx == 1:
-        icon = _render_droplet(tone)
-    else:
-        icon = _render_gas(tone)
+    icon = _render_thermometer(tone) if idx == 0 else (_render_droplet(tone) if idx == 1 else _render_gas(tone))
     _ICON_CACHE[key] = icon
     return icon
+
+
+def pil_to_qpixmap(img: Image.Image, target_px: int) -> QPixmap:
+    """Chuyển ảnh PIL RGBA sang QPixmap sắc nét cho High-DPI."""
+    rgba = img.convert("RGBA")
+    data = rgba.tobytes("raw", "RGBA")
+    qimg = QImage(data, rgba.width, rgba.height, rgba.width * 4, QImage.Format_RGBA8888).copy()
+    pix = QPixmap.fromImage(qimg)
+    return pix.scaled(target_px * 2, target_px * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 def format_clock(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
 
 
-class MonitorView:
-    """Một Figure Matplotlib duy nhất đồng bộ pixel 1:1 theo DPI thực của màn hình."""
+def _pill_style(level: str) -> tuple[str, str]:
+    if level in ("warning", "error"):
+        return RED, RED_BG
+    if level == "early_warning":
+        return AMBER, AMBER_BG
+    if level == "normal":
+        return GREEN, GREEN_BG
+    return MUTED, "#EDF3F9"
 
-    def __init__(self, config: AppConfig, dpi: float = 96.0) -> None:
-        clamped_dpi = max(96.0, min(240.0, float(dpi)))
-        self.fig = Figure(figsize=(1050.0 / 96.0, 680.0 / 96.0), dpi=clamped_dpi, facecolor=BG)
-        self.mark = build_logo()
-        self.snapshot = RenderSnapshot(
-            rows=(),
-            forecast=None,
-            forecast_mae=0.0,
-            statuses=(
-                SensorStatus("waiting", "Đang chờ"),
-                SensorStatus("waiting", "Đang chờ"),
-                SensorStatus("waiting", "Đang chờ"),
-            ),
-            ml_state="LSTM · Đang chờ",
-            live_mae=None,
-            csv_name="—",
-            error=False,
-            connected=False,
-            source_label=config.source_label,
-            student_label=config.student_label,
-        )
-        self.layout_scale = 1.0
-        self.scale = clamped_dpi / 96.0
-        self.w = 1050.0
-        self.h = 680.0
-        self.transform = Affine2D()
 
-    def set_dpi(self, dpi: float) -> None:
-        clamped = max(96.0, min(240.0, float(dpi)))
-        self.fig.set_dpi(clamped)
+class MetricCardWidget(QFrame):
+    """Thẻ hiển thị 1 thông số cảm biến ở cột trái."""
 
-    def resize_pixels(self, width_px: float, height_px: float) -> None:
-        dpi = float(self.fig.dpi)
-        if width_px > 1 and height_px > 1 and dpi > 0:
-            self.fig.set_size_inches(width_px / dpi, height_px / dpi, forward=False)
+    def __init__(self, idx: int, label: str, unit: str, limit: float, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._idx = idx
+        self._unit = unit
+        self._limit = limit
+        self._icon_size = 54
+        self.setObjectName("Card")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-    def _pt(self, size_design_px: float) -> float:
-        """Quy đổi kích thước thiết kế (theo chuẩn 96 DPI) sang point sắc nét."""
-        return size_design_px * self.layout_scale * 0.75
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(6)
 
-    def _text(
-        self,
-        x: float,
-        y: float,
-        value: str,
-        size: float,
-        color: str = INK,
-        bold: bool = False,
-        align: str = "left",
-    ) -> None:
-        self.fig.text(
-            x / self.w,
-            1.0 - y / self.h,
-            value,
-            color=color,
-            ha=align,
-            va="center",
-            family=FONT_FAMILY,
-            weight="bold" if bold else "normal",
-            fontsize=self._pt(size),
-        )
+        top = QHBoxLayout()
+        top.setSpacing(14)
 
-    def _box(
-        self,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        radius: float,
-        color: str,
-        border: str = "none",
-        lw: float = 0.75,
-    ) -> None:
-        rect = FancyBboxPatch(
-            (x, y),
-            width,
-            height,
-            boxstyle=f"round,pad=0,rounding_size={radius}",
-            facecolor=color,
-            edgecolor=border,
-            linewidth=lw * self.layout_scale,
-            transform=self.transform,
-            zorder=-3,
-        )
-        self.fig.add_artist(rect)
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setFixedSize(self._icon_size, self._icon_size)
+        self._icon_lbl.setScaledContents(True)
+        self._last_tone = ""
+        self._set_icon("waiting")
+        top.addWidget(self._icon_lbl, 0, Qt.AlignVCenter)
 
-    def _dot(self, x: float, y: float, r: float, color: str) -> None:
-        self.fig.add_artist(Circle((x, y), r, transform=self.transform, ec="none", fc=color, zorder=3))
+        val_col = QVBoxLayout()
+        val_col.setSpacing(2)
+        self._name_lbl = QLabel(label)
+        self._name_lbl.setObjectName("CardTitle")
+        self._val_lbl = QLabel(f"— {unit}")
+        self._val_lbl.setObjectName("MetricValue")
+        val_col.addWidget(self._name_lbl)
+        val_col.addWidget(self._val_lbl)
+        top.addLayout(val_col, 1)
+        root.addLayout(top)
 
-    def _status_colors(self, level: str) -> tuple[str, str]:
-        if level in ("warning", "error"):
-            return RED, RED_BG
-        if level == "early_warning":
-            return AMBER, AMBER_BG
-        if level == "normal":
-            return GREEN, GREEN_BG
-        return MUTED, "#EDF3F9"
+        root.addStretch(1)
 
-    def _draw_header(self, snap: RenderSnapshot) -> None:
-        self._box(0, 0, self.w, 86, 0, NAVY)
-        logo_ax = self.fig.add_axes([20 / self.w, 1.0 - 74 / self.h, 62 / self.w, 62 / self.h])
-        logo_ax.imshow(self.mark, interpolation="lanczos")
-        logo_ax.set_axis_off()
-        self._text(96, 31, "HỆ THỐNG GIÁM SÁT AN TOÀN TỦ SẠC XE ĐIỆN (AIoT)", 19.5, WHITE, True)
-        self._dot(101, 60, 3.8, "#FB7979" if snap.error else "#39DFC0")
-        self._text(
-            113,
-            60,
-            f"{snap.source_label}   •   Chu kỳ {STEP_SECONDS:g} giây   •   Mô phỏng học tập",
-            12.2,
-            "#C2DFEF",
-        )
-        stamp = format_clock(snap.rows[-1][0]) if snap.rows else "—"
-        self._text(self.w - 26, 31, stamp, 21, WHITE, True, "right")
-        self._text(self.w - 26, 59, "Cập nhật gần nhất", 11.8, "#BCD4E4", align="right")
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self._pill_lbl = QLabel("● Đang chờ")
+        self._pill_lbl.setObjectName("StatusPill")
+        self._pill_lbl.setAlignment(Qt.AlignCenter)
+        self._limit_lbl = QLabel(f"Ngưỡng {limit:g} {unit}")
+        self._limit_lbl.setObjectName("LimitLabel")
+        bottom.addWidget(self._pill_lbl, 0, Qt.AlignLeft)
+        bottom.addStretch(1)
+        bottom.addWidget(self._limit_lbl, 0, Qt.AlignRight)
+        root.addLayout(bottom)
 
-    def _draw_card(self, idx: int, y: float, row_h: float, left_w: float, snap: RenderSnapshot) -> None:
-        _, label, unit, limit = SENSORS[idx]
-        st = snap.statuses[idx]
-        self._box(20, y + 2, left_w, row_h, 14, "#E2EAF2")
-        self._box(20, y, left_w, row_h, 14, WHITE, "#DFE8F0")
+        self._detail_lbl = QLabel("")
+        self._detail_lbl.setObjectName("DetailAmber")
+        self._detail_lbl.setVisible(False)
+        root.addWidget(self._detail_lbl)
 
-        val: float | None = None
-        if snap.rows and not snap.error:
-            raw_v = snap.rows[-1][idx + 1]
-            if math.isfinite(raw_v):
-                val = raw_v
+    def _set_icon(self, level: str) -> None:
+        tone = "warning" if level in ("warning", "error") else ("early" if level == "early_warning" else "normal")
+        if tone != self._last_tone:
+            self._last_tone = tone
+            self._icon_lbl.setPixmap(pil_to_qpixmap(get_sensor_icon(self._idx, level), self._icon_size))
 
-        mid = y + row_h * 0.37
-        icon_d = 60.0
-        icon_cx = 68.0
-        icon_ax = self.fig.add_axes(
-            [
-                (icon_cx - icon_d / 2.0) / self.w,
-                1.0 - (mid + icon_d / 2.0) / self.h,
-                icon_d / self.w,
-                icon_d / self.h,
-            ],
-            facecolor="none",
-        )
-        icon_ax.imshow(get_sensor_icon(idx, st.level), interpolation="lanczos")
-        icon_ax.set_axis_off()
-
-        self._text(112, mid - 20, label, 13.6, MUTED, True)
-        number = "—" if val is None else (f"{val:.0f}" if idx == 2 else f"{val:.1f}")
-        num_size = min(33.0, 290.0 / max(4, len(number) + len(unit) + 1))
-        val_color = RED if st.level in ("warning", "error") else (AMBER if st.level == "early_warning" else INK)
-        self._text(112, mid + 14, f"{number} {unit}", num_size, val_color, True)
-
-        tone, pill_bg = self._status_colors(st.level)
-        ty = y + row_h * 0.785
-        pill_w = 132 if st.level == "early_warning" else 116
-        self._box(36, ty - 13, pill_w, 26, 13, pill_bg)
-        self._dot(49, ty, 3.3, tone)
-        self._text(60, ty, st.label, 11.2, tone, True)
-        self._text(left_w + 4, ty, f"Ngưỡng {limit:g} {unit}", 11.2, MUTED, align="right")
-        if st.detail:
-            self._text(38, y + row_h * 0.915, st.detail, 10.2, AMBER, True)
-
-    def _draw_plot(self, idx: int, x: float, y: float, width: float, height: float, snap: RenderSnapshot) -> None:
-        _, label, unit, limit = SENSORS[idx]
-        color = (ORANGE, BLUE, TEAL)[idx]
-        self._box(x, y + 2, width, height, 14, "#E2EAF2")
-        self._box(x, y, width, height, 14, WHITE, "#DFE8F0")
-        self._text(x + 18, y + 20, f"{label} ({unit})", 13.2, bold=True)
-
-        if idx == 2:
-            legend_items = [
-                (x + width - 252, "Số đo API", color, "-"),
-                (x + width - 136, f"LSTM (+{int(HORIZON * STEP_SECONDS)} s)", PURPLE, "--"),
-            ]
-            for pos, name, col, style in legend_items:
-                self.fig.add_artist(
-                    Line2D(
-                        [pos, pos + 20],
-                        [y + 20, y + 20],
-                        transform=self.transform,
-                        color=col,
-                        ls=style,
-                        lw=1.7 * self.layout_scale,
-                    )
-                )
-                self._text(pos + 26, y + 20, name, 10.7, MUTED)
+    def update_metric(self, value: float | None, status: SensorStatus) -> None:
+        self._set_icon(status.level)
+        if value is None or not math.isfinite(value):
+            num_txt = "—"
+        elif self._idx == 2:
+            num_txt = f"{value:.0f}"
         else:
-            self._text(x + width - 18, y + 20, f"{POINTS * STEP_SECONDS / 60:g} phút gần nhất", 11.2, MUTED, align="right")
+            num_txt = f"{value:.1f}"
 
-        ax = self.fig.add_axes(
-            [(x + 56) / self.w, 1.0 - (y + height - 27) / self.h, (width - 80) / self.w, (height - 64) / self.h],
-            facecolor="none",
+        val_color = RED if status.level in ("warning", "error") else (AMBER if status.level == "early_warning" else INK)
+        self._val_lbl.setText(f"{num_txt} {self._unit}")
+        self._val_lbl.setStyleSheet(f"color: {val_color}; font-size: 25px; font-weight: 700;")
+
+        fg, bg = _pill_style(status.level)
+        self._pill_lbl.setText(f"● {status.label}")
+        self._pill_lbl.setStyleSheet(
+            f"background: {bg}; color: {fg}; border-radius: 11px; "
+            "padding: 3px 11px; font-size: 11.5px; font-weight: 600;"
         )
+        if status.detail:
+            self._detail_lbl.setText(status.detail)
+            self._detail_lbl.setVisible(True)
+        else:
+            self._detail_lbl.setText("")
+            self._detail_lbl.setVisible(False)
+
+
+class DeviceControlPanel(QFrame):
+    """Khối điều khiển 2 thiết bị đồng bộ 2 chiều với Firebase / API cục bộ."""
+
+    device_toggled = pyqtSignal(str, bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self._state = ControlState()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 11, 16, 12)
+        layout.setSpacing(8)
+
+        title = QLabel("Điều khiển thiết bị")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+
+        self._rows: dict[str, tuple[QLabel, QPushButton, QPushButton, str, str, str]] = {}
+        self._add_row(layout, "fan", "Quạt hút khí", "TẮT", "ĐANG BẬT", TEAL)
+        self._add_row(layout, "charger_cutoff", "Ngắt nguồn sạc", "BÌNH THƯỜNG", "ĐÃ NGẮT", RED)
+
+    def _add_row(
+        self,
+        parent_layout: QVBoxLayout,
+        key: str,
+        name: str,
+        off_text: str,
+        on_text: str,
+        on_color: str,
+    ) -> None:
+        row_box = QFrame()
+        row_box.setObjectName("ControlRow")
+        row = QHBoxLayout(row_box)
+        row.setContentsMargins(10, 7, 10, 7)
+        row.setSpacing(8)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(1)
+        lbl_name = QLabel(name)
+        lbl_name.setObjectName("ControlName")
+        lbl_state = QLabel(off_text)
+        lbl_state.setObjectName("ControlState")
+        text_col.addWidget(lbl_name)
+        text_col.addWidget(lbl_state)
+        row.addLayout(text_col, 1)
+
+        btn_on = QPushButton("ON")
+        btn_off = QPushButton("OFF")
+        btn_on.setFixedSize(48, 28)
+        btn_off.setFixedSize(48, 28)
+        btn_on.setCursor(Qt.PointingHandCursor)
+        btn_off.setCursor(Qt.PointingHandCursor)
+        btn_on.clicked.connect(lambda _=False, k=key: self.device_toggled.emit(k, True))
+        btn_off.clicked.connect(lambda _=False, k=key: self.device_toggled.emit(k, False))
+        row.addWidget(btn_on)
+        row.addWidget(btn_off)
+
+        parent_layout.addWidget(row_box)
+        self._rows[key] = (lbl_state, btn_on, btn_off, off_text, on_text, on_color)
+        self._apply_row(key, False)
+
+    def _apply_row(self, key: str, is_on: bool) -> None:
+        lbl_state, btn_on, btn_off, off_text, on_text, on_color = self._rows[key]
+        if is_on:
+            lbl_state.setText(on_text)
+            lbl_state.setStyleSheet(f"color: {on_color}; font-size: 11px; font-weight: 700;")
+            btn_on.setStyleSheet(
+                f"background: {on_color}; color: #FFFFFF; border: none; "
+                "border-radius: 7px; font-size: 11px; font-weight: 700;"
+            )
+            btn_off.setStyleSheet(
+                "background: #EDF3F9; color: #526981; border: 1px solid #DBE4ED; "
+                "border-radius: 7px; font-size: 11px; font-weight: 600;"
+            )
+        else:
+            lbl_state.setText(off_text)
+            lbl_state.setStyleSheet("color: #526981; font-size: 11px; font-weight: 600;")
+            btn_on.setStyleSheet(
+                "background: #EDF3F9; color: #526981; border: 1px solid #DBE4ED; "
+                "border-radius: 7px; font-size: 11px; font-weight: 600;"
+            )
+            btn_off.setStyleSheet(
+                "background: #334E68; color: #FFFFFF; border: none; "
+                "border-radius: 7px; font-size: 11px; font-weight: 700;"
+            )
+
+    def set_controls(self, state: ControlState) -> None:
+        self._state = state
+        self._apply_row("fan", state.fan)
+        self._apply_row("charger_cutoff", state.charger_cutoff)
+
+
+class SensorChartWidget(QFrame):
+    """Thẻ chứa đồ thị Matplotlib nhúng trực tiếp bằng FigureCanvasQTAgg."""
+
+    def __init__(self, idx: int, label: str, unit: str, limit: float, color: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._idx = idx
+        self._limit = limit
+        self._color = color
+        self.setObjectName("Card")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 8)
+        layout.setSpacing(2)
+
+        head = QHBoxLayout()
+        title = QLabel(f"{label} ({unit})")
+        title.setObjectName("ChartTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        if idx == 2:
+            leg_api = QLabel(f'<span style="color:{color};font-weight:700;">—</span> Số đo')
+            leg_lstm = QLabel(
+                f'<span style="color:{PURPLE};font-weight:700;">--</span> LSTM (+{int(HORIZON * STEP_SECONDS)} s)'
+            )
+            leg_api.setObjectName("LegendLabel")
+            leg_lstm.setObjectName("LegendLabel")
+            head.addWidget(leg_api)
+            head.addSpacing(12)
+            head.addWidget(leg_lstm)
+        else:
+            span_lbl = QLabel(f"{POINTS * STEP_SECONDS / 60:g} phút gần nhất")
+            span_lbl.setObjectName("LegendLabel")
+            head.addWidget(span_lbl)
+        layout.addLayout(head)
+
+        self.fig = Figure(figsize=(6.4, 1.9), dpi=100, facecolor=WHITE)
+        self.ax = self.fig.add_subplot(111)
+        self.fig.subplots_adjust(left=0.072, right=0.978, top=0.92, bottom=0.19)
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        layout.addWidget(self.canvas, 1)
+
+        self.update_chart((), None, 0.0)
+
+    def update_chart(
+        self,
+        rows: tuple[tuple[float, float, float, float], ...],
+        forecast: tuple[float, ...] | None,
+        forecast_mae: float,
+    ) -> None:
+        ax = self.ax
+        ax.clear()
+        ax.set_facecolor(WHITE)
         for spine in ax.spines.values():
             spine.set_visible(False)
-        ax.tick_params(length=0, pad=4, labelsize=self._pt(10.0), colors=MUTED)
+        ax.tick_params(length=0, pad=5, labelsize=8.5, colors=MUTED)
         for lbl in ax.get_xticklabels() + ax.get_yticklabels():
             lbl.set_fontfamily(FONT_FAMILY)
-        ax.grid(axis="y", color="#E4EBF3", lw=0.65 * self.layout_scale)
+        ax.grid(axis="y", color="#E4EBF3", lw=0.7)
         ax.set_axisbelow(True)
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=2))
         ax.yaxis.set_major_formatter(FuncFormatter(lambda n, _: f"{n:.4g}"))
 
-        if not snap.rows:
+        if not rows:
             ax.set_xticks([])
             ax.set_yticks([])
             ax.text(
@@ -576,13 +607,14 @@ class MonitorView:
                 ha="center",
                 va="center",
                 fontfamily=FONT_FAMILY,
-                fontsize=self._pt(11.5),
+                fontsize=9.5,
             )
+            self.canvas.draw_idle()
             return
 
-        ts = [r[0] for r in snap.rows]
-        vals = [r[idx + 1] for r in snap.rows]
-        future_pad = HORIZON * STEP_SECONDS if idx == 2 else STEP_SECONDS
+        ts = [r[0] for r in rows]
+        vals = [r[self._idx + 1] for r in rows]
+        future_pad = HORIZON * STEP_SECONDS if self._idx == 2 else STEP_SECONDS
         end = ts[-1] + future_pad
         start = ts[-1] - STEP_SECONDS * (POINTS - 1)
         ax.set_xticks([start + k * (end - start) / 4 for k in range(5)])
@@ -590,15 +622,15 @@ class MonitorView:
         ax.set_xlim(start - 1, end + 1)
 
         series_vals = [v for v in vals if math.isfinite(v)]
-        series_vals.append(limit)
+        series_vals.append(self._limit)
 
-        if idx == 2 and snap.forecast:
+        if self._idx == 2 and forecast:
             last_t = ts[-1]
             last_v = vals[-1]
             if math.isfinite(last_v):
-                f_ts = [last_t] + [last_t + (k + 1) * STEP_SECONDS for k in range(len(snap.forecast))]
-                f_vals = [last_v] + list(snap.forecast)
-                mae = max(0.0, snap.forecast_mae)
+                f_ts = [last_t] + [last_t + (k + 1) * STEP_SECONDS for k in range(len(forecast))]
+                f_vals = [last_v] + list(forecast)
+                mae = max(0.0, forecast_mae)
                 lower = [max(0.0, v - mae) for v in f_vals]
                 upper = [v + mae for v in f_vals]
                 series_vals.extend(upper)
@@ -607,137 +639,267 @@ class MonitorView:
                 ax.plot(
                     f_ts,
                     f_vals,
-                    lw=1.7 * self.layout_scale,
+                    lw=1.7,
                     color=PURPLE,
                     linestyle=(0, (4, 3)),
                     marker=".",
                     markevery=list(range(1, len(f_vals))),
-                    ms=5.2 * self.layout_scale,
+                    ms=5.2,
                     zorder=4,
                 )
 
         low, high = min(series_vals), max(series_vals)
-        pad = max((high - low) * 0.14, (0.8, 1.5, 14.0)[idx])
-        bottom = max(0.0, low - pad) if idx in (1, 2) else low - pad
+        pad = max((high - low) * 0.14, (0.8, 1.5, 14.0)[self._idx])
+        bottom = max(0.0, low - pad) if self._idx in (1, 2) else low - pad
         ax.set_ylim(bottom, high + pad)
 
-        ax.axhline(limit, color=RED, linestyle=(0, (2, 3)), linewidth=1.0 * self.layout_scale, alpha=0.68, zorder=1)
-        ax.fill_between(ts, vals, bottom, color=color, alpha=0.085, linewidth=0, zorder=2)
+        ax.axhline(self._limit, color=RED, linestyle=(0, (2, 3)), linewidth=1.0, alpha=0.72, zorder=1)
+        ax.fill_between(ts, vals, bottom, color=self._color, alpha=0.09, linewidth=0, zorder=2)
         ax.plot(
             ts,
             vals,
-            lw=1.65 * self.layout_scale,
-            color=color,
+            lw=1.75,
+            color=self._color,
             solid_capstyle="round",
             marker="o",
             markevery=[-1],
-            ms=5.2 * self.layout_scale,
+            ms=5.4,
             mec=WHITE,
-            mew=1.0 * self.layout_scale,
+            mew=1.0,
             zorder=3,
         )
-
-    def _draw_footer(self, snap: RenderSnapshot) -> None:
-        self._box(0, self.h - 46, self.w, 46, 0, WHITE, BORDER)
-        if snap.error:
-            api_desc, api_dot, api_col = "API · Mất kết nối", RED, RED
-        elif snap.connected:
-            api_desc, api_dot, api_col = "API · Đã kết nối", GREEN, INK
-        else:
-            api_desc, api_dot, api_col = "API · Đang kết nối", BLUE, INK
-        self._dot(24, self.h - 23, 3.8, api_dot)
-        self._text(36, self.h - 23, api_desc, 11.2, api_col, True)
-
-        ml_text = snap.ml_state
-        if snap.live_mae is not None and not snap.error:
-            ml_text = f"{snap.ml_state}  |  MAE {snap.live_mae:.1f} ppm"
-        ml_color = RED if "Lỗi" in snap.ml_state else MUTED
-        self._text(self.w * 0.45, self.h - 23, ml_text, 10.9, ml_color, align="center")
-
-        student = snap.student_label
-        if len(student) > 36:
-            student = student[:35].rstrip() + "…"
-        self._text(self.w - 24, self.h - 23, f"SV thực hiện · {student}", 10.8, MUTED, align="right")
-
-    def draw(self, snapshot: RenderSnapshot | None = None) -> None:
-        if snapshot is not None:
-            self.snapshot = snapshot
-        snap = self.snapshot
-        f = self.fig
-        f.clear()
-        dpi = float(f.dpi)
-        px = max(1.0, f.get_figwidth() * dpi)
-        py = max(1.0, f.get_figheight() * dpi)
-        dpi_ratio = dpi / 96.0
-        logical_w = px / dpi_ratio
-        logical_h = py / dpi_ratio
-        self.layout_scale = min(logical_w / 1050.0, logical_h / 680.0, 2.0)
-        self.scale = self.layout_scale * dpi_ratio
-        self.w = px / self.scale
-        self.h = py / self.scale
-        self.transform = Affine2D().scale(self.scale, -self.scale).translate(0, py)
-
-        self._draw_header(snap)
-        row_h = (self.h - 86 - 46 - 56) / 3.0
-        left_w = (self.w - 54) * 0.35
-        plot_x = 34 + left_w
-        plot_w = self.w - left_w - 54
-        for idx in range(3):
-            y = 100 + idx * (row_h + 12)
-            self._draw_card(idx, y, row_h, left_w, snap)
-            self._draw_plot(idx, plot_x, y, plot_w, row_h, snap)
-        self._draw_footer(snap)
+        self.canvas.draw_idle()
 
 
-class EvChargerDashboard(tk.Tk):
-    """Ứng dụng Tkinter thu thập dữ liệu nền, chạy suy luận LSTM và ghi CSV."""
+class _WorkerSignals(QObject):
+    snapshot_ready = pyqtSignal(object)
+    controls_ready = pyqtSignal(object)
 
-    def __init__(self, config: AppConfig | None = None) -> None:
-        enable_windows_dpi_awareness()
+
+class EvChargerWindow(QMainWindow):
+    """Cửa sổ chính PyQt5 đồng bộ cảm biến, LSTM và điều khiển thiết bị 2 chiều."""
+
+    def __init__(self, config: AppConfig | None = None, start_workers: bool = True) -> None:
         super().__init__()
         self.config_obj = config or load_config()
-        self.title("AIoT • Giám sát an toàn tủ sạc xe điện")
+        self.setWindowTitle("AIoT • Giám sát an toàn tủ sạc xe điện")
+        self.setMinimumSize(1024, 640)
+        self.setWindowIcon(QIcon(pil_to_qpixmap(build_logo(), 48)))
 
-        try:
-            self._real_dpi = float(self.winfo_fpixels("1i"))
-        except Exception:
-            self._real_dpi = 96.0
-        self._real_dpi = max(96.0, min(240.0, self._real_dpi))
+        self._signals = _WorkerSignals()
+        self._signals.snapshot_ready.connect(self.apply_snapshot)
+        self._signals.controls_ready.connect(self._on_controls_synced)
 
-        self.minsize(920, 580)
-        try:
-            self.state("zoomed")
-        except tk.TclError:
-            self.geometry("1280x760")
-
-        # Khởi tạo ở 96 DPI để Matplotlib 3.11 nhân đúng 1 lần theo device_pixel_ratio của Windows
-        self.view = MonitorView(self.config_obj, dpi=96.0)
-        self.icon_photo = ImageTk.PhotoImage(self.view.mark.resize((48, 48), Image.Resampling.LANCZOS))
-        self.iconphoto(True, self.icon_photo)
-
-        self.canvas = FigureCanvasTkAgg(self.view.fig, master=self)
-        self._tk_widget = self.canvas.get_tk_widget()
-        self._tk_widget.configure(bg=BG, highlightthickness=0)
-        self._tk_widget.pack(fill="both", expand=True)
-        # Không nối mpl resize_event (truyền pixel logic gây hở 20% ở scale 125%).
-        # Đồng bộ trực tiếp theo pixel thực của Tk Canvas kèm debounce nhẹ.
-        self._resize_after_id: str | None = None
-        self._last_canvas_size: tuple[int, int] = (0, 0)
-        self._tk_widget.bind("<Configure>", self._schedule_resize, add="+")
-
-        self._results: queue.Queue[RenderSnapshot] = queue.Queue()
+        self._controls = ControlState()
         self._busy = False
         self._rows: deque[tuple[float, float, float, float]] = deque(maxlen=POINTS)
         self._gas_history: deque[float] = deque(maxlen=WINDOW)
         self._last_stamp: float | None = None
         self._mae_tracker = LiveMaeTracker(maxlen=POINTS)
-        self._logger = SessionCsvLogger()
+        self._logger = SessionCsvLogger() if start_workers else None
         self._forecaster, self._model_error = self._load_forecaster()
 
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(60, self._sync_and_redraw)
-        self.after(50, self._poll)
-        self.after(120, self._tick)
+        self._build_ui()
+        self._apply_stylesheet()
+
+        self._timer: QTimer | None = None
+        if start_workers:
+            self._timer = QTimer(self)
+            self._timer.timeout.connect(self._tick)
+            self._timer.start(PERIOD_MS)
+            QTimer.singleShot(120, self._tick)
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setObjectName("RootBg")
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        header = QFrame()
+        header.setObjectName("Header")
+        header.setFixedHeight(74)
+        h_layout = QHBoxLayout(header)
+        h_layout.setContentsMargins(20, 10, 22, 10)
+        h_layout.setSpacing(14)
+
+        logo_lbl = QLabel()
+        logo_lbl.setFixedSize(50, 50)
+        logo_lbl.setScaledContents(True)
+        logo_lbl.setPixmap(pil_to_qpixmap(build_logo(), 50))
+        h_layout.addWidget(logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_lbl = QLabel("HỆ THỐNG GIÁM SÁT AN TOÀN TỦ SẠC XE ĐIỆN (AIoT)")
+        title_lbl.setObjectName("HeaderTitle")
+        self._header_sub = QLabel(
+            f'<span style="color:#39DFC0;">●</span>  {self.config_obj.source_label}'
+            f"   •   Chu kỳ {STEP_SECONDS:g} giây   •   Mô phỏng học tập"
+        )
+        self._header_sub.setObjectName("HeaderSub")
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(self._header_sub)
+        h_layout.addLayout(title_col, 1)
+
+        clock_col = QVBoxLayout()
+        clock_col.setSpacing(1)
+        self._clock_lbl = QLabel("—")
+        self._clock_lbl.setObjectName("HeaderClock")
+        self._clock_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        clock_sub = QLabel("Cập nhật gần nhất")
+        clock_sub.setObjectName("HeaderClockSub")
+        clock_sub.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        clock_col.addWidget(self._clock_lbl)
+        clock_col.addWidget(clock_sub)
+        h_layout.addLayout(clock_col)
+        outer.addWidget(header)
+
+        body = QWidget()
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(16, 12, 16, 12)
+        body_layout.setSpacing(14)
+
+        left_col = QVBoxLayout()
+        left_col.setSpacing(10)
+        self.cards: list[MetricCardWidget] = []
+        for idx, (_, label, unit, limit) in enumerate(SENSORS):
+            card = MetricCardWidget(idx, label, unit, limit)
+            card.setMinimumWidth(300)
+            self.cards.append(card)
+            left_col.addWidget(card, 1)
+
+        self.control_panel = DeviceControlPanel()
+        self.control_panel.device_toggled.connect(self.toggle_device)
+        left_col.addWidget(self.control_panel, 0)
+        body_layout.addLayout(left_col, 32)
+
+        right_col = QVBoxLayout()
+        right_col.setSpacing(10)
+        self.charts: list[SensorChartWidget] = []
+        colors = (ORANGE, BLUE, TEAL)
+        for idx, (_, label, unit, limit) in enumerate(SENSORS):
+            chart = SensorChartWidget(idx, label, unit, limit, colors[idx])
+            self.charts.append(chart)
+            right_col.addWidget(chart, 1)
+        body_layout.addLayout(right_col, 68)
+        outer.addWidget(body, 1)
+
+        footer = QFrame()
+        footer.setObjectName("Footer")
+        footer.setFixedHeight(40)
+        f_layout = QHBoxLayout(footer)
+        f_layout.setContentsMargins(20, 0, 20, 0)
+        f_layout.setSpacing(12)
+
+        self._footer_api = QLabel(f"● {self.config_obj.footer_source_label} · Đang kết nối")
+        self._footer_api.setObjectName("FooterApi")
+        self._footer_ml = QLabel("LSTM · Đang chờ")
+        self._footer_ml.setObjectName("FooterMl")
+        self._footer_ml.setAlignment(Qt.AlignCenter)
+        self._footer_student = QLabel(f"SV thực hiện · {self.config_obj.student_label}")
+        self._footer_student.setObjectName("FooterStudent")
+        self._footer_student.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        f_layout.addWidget(self._footer_api, 1)
+        f_layout.addWidget(self._footer_ml, 1)
+        f_layout.addWidget(self._footer_student, 1)
+        outer.addWidget(footer)
+
+    def _apply_stylesheet(self) -> None:
+        self.setStyleSheet(
+            f"""
+            QWidget {{
+                font-family: "{FONT_FAMILY}";
+                color: {INK};
+            }}
+            QWidget#RootBg {{
+                background: {BG};
+            }}
+            QFrame#Header {{
+                background: {NAVY};
+            }}
+            QLabel#HeaderTitle {{
+                color: #FFFFFF;
+                font-size: 17px;
+                font-weight: 700;
+            }}
+            QLabel#HeaderSub {{
+                color: #C2DFEF;
+                font-size: 11.5px;
+            }}
+            QLabel#HeaderClock {{
+                color: #FFFFFF;
+                font-size: 19px;
+                font-weight: 700;
+            }}
+            QLabel#HeaderClockSub {{
+                color: #BCD4E4;
+                font-size: 11px;
+            }}
+            QFrame#Card {{
+                background: {WHITE};
+                border: 1px solid {BORDER};
+                border-radius: 12px;
+            }}
+            QFrame#ControlRow {{
+                background: #F8FAFC;
+                border: 1px solid #E4EBF3;
+                border-radius: 9px;
+            }}
+            QLabel#CardTitle {{
+                color: {MUTED};
+                font-size: 12.5px;
+                font-weight: 600;
+            }}
+            QLabel#SectionTitle {{
+                color: {INK};
+                font-size: 12.5px;
+                font-weight: 700;
+            }}
+            QLabel#ControlName {{
+                color: {INK};
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QLabel#LimitLabel {{
+                color: {MUTED};
+                font-size: 11px;
+            }}
+            QLabel#DetailAmber {{
+                color: {AMBER};
+                font-size: 10.5px;
+                font-weight: 700;
+            }}
+            QLabel#ChartTitle {{
+                color: {INK};
+                font-size: 12.5px;
+                font-weight: 700;
+            }}
+            QLabel#LegendLabel {{
+                color: {MUTED};
+                font-size: 11px;
+            }}
+            QFrame#Footer {{
+                background: {WHITE};
+                border-top: 1px solid {FOOTER_BORDER};
+            }}
+            QLabel#FooterApi {{
+                color: {INK};
+                font-size: 11.5px;
+                font-weight: 700;
+            }}
+            QLabel#FooterMl {{
+                color: {MUTED};
+                font-size: 11.5px;
+            }}
+            QLabel#FooterStudent {{
+                color: {MUTED};
+                font-size: 11.5px;
+            }}
+            """
+        )
 
     def _load_forecaster(self) -> tuple[GasLSTMForecaster | None, str]:
         try:
@@ -746,43 +908,35 @@ class EvChargerDashboard(tk.Tk):
             print("LSTM load:", type(exc).__name__, exc)
             return None, "LSTM · Lỗi nạp mô hình"
 
-    def _schedule_resize(self, _event=None) -> None:
-        if self._resize_after_id is not None:
-            try:
-                self.after_cancel(self._resize_after_id)
-            except tk.TclError:
-                pass
-        self._resize_after_id = self.after(50, self._sync_and_redraw)
-
-    def _sync_and_redraw(self) -> None:
-        self._resize_after_id = None
-        cw = self._tk_widget.winfo_width()
-        ch = self._tk_widget.winfo_height()
-        if cw <= 1 or ch <= 1:
+    def toggle_device(self, key: str, value: bool) -> None:
+        if key not in ("fan", "charger_cutoff"):
             return
+        new_state = ControlState(
+            fan=value if key == "fan" else self._controls.fan,
+            charger_cutoff=value if key == "charger_cutoff" else self._controls.charger_cutoff,
+            updated_by="dashboard",
+            timestamp=time.time(),
+        )
+        self._controls = new_state
+        self.control_panel.set_controls(new_state)
 
-        dpr = float(getattr(self.canvas, "device_pixel_ratio", 1.0) or 1.0)
-        if dpr <= 1.01 and abs(float(self.view.fig.dpi) - self._real_dpi) > 0.5:
-            self.view.set_dpi(self._real_dpi)
+        def _push_bg() -> None:
+            try:
+                saved = push_controls(self.config_obj, new_state)
+                self._signals.controls_ready.emit(saved)
+            except Exception as exc:
+                print("Controls sync:", type(exc).__name__)
 
-        self.view.resize_pixels(cw, ch)
-        photo = getattr(self.canvas, "_tkphoto", None)
-        if photo is not None:
-            if int(photo.width()) != int(cw) or int(photo.height()) != int(ch):
-                self.canvas.resize(SimpleNamespace(width=cw, height=ch))
-        self._last_canvas_size = (cw, ch)
-        self.view.draw()
-        self.canvas.draw_idle()
+        threading.Thread(target=_push_bg, daemon=True).start()
 
-    def _on_close(self) -> None:
-        self._logger.close()
-        self.destroy()
+    def _on_controls_synced(self, state: ControlState) -> None:
+        self._controls = state
+        self.control_panel.set_controls(state)
 
     def _tick(self) -> None:
         if not self._busy:
             self._busy = True
             threading.Thread(target=self._worker, daemon=True).start()
-        self.after(PERIOD_MS, self._tick)
 
     def _build_error_snapshot(self) -> RenderSnapshot:
         return RenderSnapshot(
@@ -796,22 +950,28 @@ class EvChargerDashboard(tk.Tk):
             ),
             ml_state="LSTM · Chờ dữ liệu (giữ lịch sử cũ)",
             live_mae=self._mae_tracker.value,
-            csv_name=self._logger.path.name,
             error=True,
             connected=False,
             source_label=self.config_obj.source_label,
+            footer_source_label=self.config_obj.footer_source_label,
             student_label=self.config_obj.student_label,
+            controls=self._controls,
         )
 
     def _worker(self) -> None:
         try:
             reading = fetch_sensor_data(self.config_obj)
         except Exception as exc:
-            print("API:", type(exc).__name__)
+            print("Sensor fetch:", type(exc).__name__)
             self._gas_history.clear()
             self._mae_tracker.reset()
-            self._results.put(self._build_error_snapshot())
+            self._signals.snapshot_ready.emit(self._build_error_snapshot())
             return
+
+        try:
+            self._controls = fetch_controls(self.config_obj, timeout=(1.0, 1.5))
+        except Exception:
+            pass
 
         now = time.time()
         if self._last_stamp is not None and now - self._last_stamp > 1.6 * STEP_SECONDS:
@@ -842,9 +1002,10 @@ class EvChargerDashboard(tk.Tk):
         hum_st = classify_scalar_status(reading.humidity, SENSORS[1][3])
         gas_st = classify_gas_status(reading.gas, forecast, SENSORS[2][3], STEP_SECONDS)
         level = overall_status_level(temp_st, hum_st, gas_st)
-        self._logger.write(now, reading.temperature, reading.humidity, reading.gas, forecast, level)
+        if self._logger is not None:
+            self._logger.write(now, reading.temperature, reading.humidity, reading.gas, forecast, level)
 
-        self._results.put(
+        self._signals.snapshot_ready.emit(
             RenderSnapshot(
                 rows=tuple(self._rows),
                 forecast=forecast,
@@ -852,31 +1013,88 @@ class EvChargerDashboard(tk.Tk):
                 statuses=(temp_st, hum_st, gas_st),
                 ml_state=ml_state,
                 live_mae=live_mae,
-                csv_name=self._logger.path.name,
                 error=False,
                 connected=True,
                 source_label=self.config_obj.source_label,
+                footer_source_label=self.config_obj.footer_source_label,
                 student_label=self.config_obj.student_label,
+                controls=self._controls,
             )
         )
 
-    def _poll(self) -> None:
-        try:
-            snap = self._results.get_nowait()
-        except queue.Empty:
-            pass
+    def apply_snapshot(self, snap: RenderSnapshot) -> None:
+        """Cập nhật toàn bộ giao diện từ RenderSnapshot (an toàn luồng Qt chính)."""
+        self._busy = False
+        dot_color = "#FB7979" if snap.error else "#39DFC0"
+        self._header_sub.setText(
+            f'<span style="color:{dot_color};">●</span>  {snap.source_label}'
+            f"   •   Chu kỳ {STEP_SECONDS:g} giây   •   Mô phỏng học tập"
+        )
+        self._clock_lbl.setText(format_clock(snap.rows[-1][0]) if snap.rows else "—")
+
+        for idx in range(3):
+            val: float | None = None
+            if snap.rows and not snap.error:
+                raw_v = snap.rows[-1][idx + 1]
+                if math.isfinite(raw_v):
+                    val = raw_v
+            self.cards[idx].update_metric(val, snap.statuses[idx])
+            self.charts[idx].update_chart(
+                snap.rows,
+                snap.forecast if idx == 2 else None,
+                snap.forecast_mae,
+            )
+
+        self._controls = snap.controls
+        self.control_panel.set_controls(snap.controls)
+
+        if snap.error:
+            self._footer_api.setText(f"● {snap.footer_source_label} · Mất kết nối")
+            self._footer_api.setStyleSheet(f"color: {RED}; font-size: 11.5px; font-weight: 700;")
+        elif snap.connected:
+            self._footer_api.setText(
+                f'<span style="color:{GREEN};">●</span> {snap.footer_source_label} · Đã kết nối'
+            )
+            self._footer_api.setStyleSheet(f"color: {INK}; font-size: 11.5px; font-weight: 700;")
         else:
-            self._busy = False
-            self.view.draw(snap)
-            self.canvas.draw_idle()
-        self.after(75, self._poll)
+            self._footer_api.setText(f"● {snap.footer_source_label} · Đang kết nối")
+            self._footer_api.setStyleSheet(f"color: {MUTED}; font-size: 11.5px; font-weight: 700;")
+
+        ml_text = snap.ml_state
+        if snap.live_mae is not None and not snap.error:
+            ml_text = f"{snap.ml_state}  |  MAE {snap.live_mae:.1f} ppm"
+        self._footer_ml.setText(ml_text)
+        self._footer_ml.setStyleSheet(
+            f"color: {RED if 'Lỗi' in snap.ml_state else MUTED}; font-size: 11.5px;"
+        )
+        self._footer_student.setText(f"SV thực hiện · {snap.student_label}")
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._timer is not None:
+            self._timer.stop()
+        if self._logger is not None:
+            self._logger.close()
+        super().closeEvent(event)
 
 
-def main() -> None:
-    enable_windows_dpi_awareness()
-    app = EvChargerDashboard()
-    app.mainloop()
+def create_app() -> QApplication:
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setFont(QFont(FONT_FAMILY, 10))
+    return app
+
+
+def main() -> int:
+    app = create_app()
+    window = EvChargerWindow()
+    window.showMaximized()
+    return app.exec_()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

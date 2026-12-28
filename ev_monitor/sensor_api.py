@@ -10,18 +10,32 @@ import json
 import math
 import os
 import random
+import sys
 import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from ev_monitor.firebase_client import (  # noqa: E402
+    ControlState,
+    FirebaseClient,
+    load_dotenv,
+    parse_control_payload,
+)
 
 VALID_MODES: tuple[str, ...] = ("normal", "pre_fault", "spike", "fault_api")
 MAX_BODY_BYTES = 16 * 1024
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 DEFAULT_EXTERNAL_TTL = 10.0
+FIREBASE_SYNC_SECONDS = 2.0
 
 MODE_LABELS: dict[str, str] = {
     "normal": "Bình thường",
@@ -195,6 +209,24 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
       text-align: center;
     }
     .msg:empty { display: none; }
+    .sync-bar {
+      margin-top: 12px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: #475569;
+    }
+    .sync-bar .fb-ok { color: var(--green); font-weight: 600; }
+    .sync-bar .fb-err { color: var(--red); font-weight: 600; }
+    .sync-bar .ctrl-on { color: var(--amber); font-weight: 600; }
+    .sync-bar .ctrl-cut { color: var(--red); font-weight: 600; }
     .guide {
       margin-top: 16px;
       padding-top: 12px;
@@ -248,6 +280,11 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
         <label>Khí thoát (ppm)</label>
         <strong id="val-gas">—</strong>
       </div>
+    </div>
+
+    <div class="sync-bar">
+      <span id="fb-status">Chế độ cục bộ</span>
+      <span id="ctrl-status">Quạt hút: TẮT | Ngắt sạc: TẮT</span>
     </div>
 
     <div class="guide">
@@ -306,6 +343,27 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
         elHum.classList.add("err-val");
         elGas.classList.add("err-val");
       }
+
+      const fbEl = document.getElementById("fb-status");
+      if (data.firebase_enabled) {
+        if (data.firebase_synced) {
+          fbEl.textContent = "Firebase: Đã đồng bộ";
+          fbEl.className = "fb-ok";
+        } else {
+          fbEl.textContent = "Firebase: " + (data.firebase_status || "Mất đồng bộ");
+          fbEl.className = "fb-err";
+        }
+      } else {
+        fbEl.textContent = "Chế độ cục bộ";
+        fbEl.className = "";
+      }
+
+      const ctrl = data.controls || {};
+      const fanTxt = ctrl.fan ? "BẬT" : "TẮT";
+      const cutTxt = ctrl.charger_cutoff ? "BẬT" : "TẮT";
+      const ctrlEl = document.getElementById("ctrl-status");
+      ctrlEl.textContent = "Quạt hút: " + fanTxt + " | Ngắt sạc: " + cutTxt;
+      ctrlEl.className = ctrl.charger_cutoff ? "ctrl-cut" : (ctrl.fan ? "ctrl-on" : "");
     }
 
     async function refreshStatus() {
@@ -386,6 +444,10 @@ class SimulatorState:
         self._normal_state = [31.2, 58.5, 208.0]
         self._external_reading: dict[str, Any] | None = None
         self._external_received_at = 0.0
+        self._controls = ControlState()
+        self._firebase_enabled = False
+        self._firebase_synced = False
+        self._firebase_status = "Chế độ cục bộ"
         self._last_reading: dict[str, Any] = {
             "temperature": 31.2,
             "humidity": 58.5,
@@ -394,6 +456,27 @@ class SimulatorState:
             "source": "simulator",
             "timestamp": time.time(),
         }
+
+    def set_firebase_info(self, enabled: bool, synced: bool, status: str) -> None:
+        with self._lock:
+            self._firebase_enabled = enabled
+            self._firebase_synced = synced
+            self._firebase_status = status
+
+    def get_controls(self) -> ControlState:
+        with self._lock:
+            return self._controls
+
+    def set_controls(self, state: ControlState) -> ControlState:
+        stamped = ControlState(
+            fan=bool(state.fan),
+            charger_cutoff=bool(state.charger_cutoff),
+            updated_by=state.updated_by or "api",
+            timestamp=state.timestamp if state.timestamp > 0 else time.time(),
+        )
+        with self._lock:
+            self._controls = stamped
+        return stamped
 
     def set_mode(self, mode: str) -> None:
         if mode not in VALID_MODES:
@@ -521,11 +604,18 @@ class SimulatorState:
                 "active_source": active_source,
                 "sensors_http_status": http_status,
                 "last_reading": dict(self._last_reading) if self._mode != "fault_api" else None,
+                "controls": self._controls.to_dict(),
+                "firebase_enabled": self._firebase_enabled,
+                "firebase_synced": self._firebase_synced,
+                "firebase_status": self._firebase_status,
                 "timestamp": round(ts, 3),
             }
 
 
-def _build_handler(state: SimulatorState) -> type[BaseHTTPRequestHandler]:
+def _build_handler(
+    state: SimulatorState,
+    firebase_client: FirebaseClient | None = None,
+) -> type[BaseHTTPRequestHandler]:
     class EvSimHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             # Giữ log gọn, chỉ tắt nhiễu truy cập mặc định khi chạy test/server
@@ -589,6 +679,9 @@ def _build_handler(state: SimulatorState) -> type[BaseHTTPRequestHandler]:
                 status, payload = state.read_sensors()
                 self._send_json(int(status), payload)
                 return
+            if path == "/controls":
+                self._send_json(HTTPStatus.OK, state.get_controls().to_dict())
+                return
             if path == "/health":
                 self._send_json(HTTPStatus.OK, {"status": "ok"})
                 return
@@ -604,6 +697,9 @@ def _build_handler(state: SimulatorState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/sensors":
                 self._handle_post_sensors(raw_body)
+                return
+            if path == "/controls":
+                self._handle_post_controls(raw_body)
                 return
             if path == "/sim/mode":
                 self._handle_post_mode(raw_body)
@@ -630,6 +726,29 @@ def _build_handler(state: SimulatorState) -> type[BaseHTTPRequestHandler]:
                     "reading": reading,
                 },
             )
+
+        def _handle_post_controls(self, raw_body: bytes) -> None:
+            try:
+                data = json.loads(raw_body.decode("utf-8"))
+                parsed = parse_control_payload(data)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            saved = state.set_controls(
+                ControlState(
+                    fan=parsed.fan,
+                    charger_cutoff=parsed.charger_cutoff,
+                    updated_by=parsed.updated_by if parsed.updated_by != "unknown" else "api",
+                    timestamp=time.time(),
+                )
+            )
+            if firebase_client is not None:
+                try:
+                    firebase_client.put_controls(saved)
+                    state.set_firebase_info(True, True, "Đã đồng bộ")
+                except Exception as exc:
+                    state.set_firebase_info(True, False, f"Lỗi ({type(exc).__name__})")
+            self._send_json(HTTPStatus.OK, {"status": "ok", "controls": saved.to_dict()})
 
         def _handle_post_mode(self, raw_body: bytes) -> None:
             content_type = self.headers.get("Content-Type", "").lower()
@@ -663,24 +782,86 @@ def _build_handler(state: SimulatorState) -> type[BaseHTTPRequestHandler]:
     return EvSimHandler
 
 
+def _firebase_sync_loop(
+    state: SimulatorState,
+    client: FirebaseClient,
+    stop_event: threading.Event,
+    interval: float = FIREBASE_SYNC_SECONDS,
+) -> None:
+    """Đẩy dữ liệu cảm biến mỗi 2s lên Firebase và đọc lệnh điều khiển 2 chiều."""
+    state.set_firebase_info(True, False, "Đang đồng bộ...")
+    while not stop_event.is_set():
+        ok = True
+        status_msg = "Đã đồng bộ"
+        try:
+            code, payload = state.read_sensors()
+            if code == int(HTTPStatus.OK):
+                client.put_sensors(payload)
+            else:
+                status_msg = "Tạm ngắt (HTTP 503)"
+        except Exception as exc:
+            ok = False
+            status_msg = f"Lỗi đẩy ({type(exc).__name__})"
+
+        try:
+            remote_ctrl = client.get_controls()
+            state.set_controls(remote_ctrl)
+        except Exception as exc:
+            ok = False
+            status_msg = f"Lỗi đọc lệnh ({type(exc).__name__})"
+
+        state.set_firebase_info(True, ok, status_msg)
+        stop_event.wait(interval)
+
+
 def create_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     external_ttl: float = DEFAULT_EXTERNAL_TTL,
     seed: int | None = None,
+    firebase_client: FirebaseClient | None = None,
 ) -> ThreadingHTTPServer:
     """Tạo máy chủ HTTP đa luồng để chạy trực tiếp hoặc trong unit test."""
     state = SimulatorState(external_ttl=external_ttl, seed=seed)
-    handler = _build_handler(state)
+    if firebase_client is not None:
+        state.set_firebase_info(True, False, "Đang đồng bộ...")
+    handler = _build_handler(state, firebase_client=firebase_client)
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
+    server.sim_state = state  # type: ignore[attr-defined]
     return server
 
 
 def main() -> None:
+    load_dotenv(_REPO_ROOT / ".env")
     host = os.getenv("EV_API_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
     port = int(os.getenv("EV_API_PORT", str(DEFAULT_PORT)))
-    server = create_server(host=host, port=port)
+    data_source = os.getenv("DATA_SOURCE", "auto").strip().lower()
+    firebase_url = os.getenv("FIREBASE_URL", "").strip()
+    firebase_token = os.getenv("FIREBASE_ID_TOKEN", "").strip()
+
+    firebase_client: FirebaseClient | None = None
+    if firebase_url and data_source != "local":
+        try:
+            firebase_client = FirebaseClient(firebase_url, firebase_token)
+        except ValueError as exc:
+            print(f"[CANH BAO] Không khởi tạo được Firebase: {exc}")
+
+    server = create_server(host=host, port=port, firebase_client=firebase_client)
+    stop_event = threading.Event()
+    sync_thread: threading.Thread | None = None
+    if firebase_client is not None:
+        state: SimulatorState = server.sim_state  # type: ignore[attr-defined]
+        sync_thread = threading.Thread(
+            target=_firebase_sync_loop,
+            args=(state, firebase_client, stop_event),
+            daemon=True,
+        )
+        sync_thread.start()
+        print("Đồng bộ Firebase Realtime DB: BẬT (chu kỳ 2 giây)")
+    else:
+        print("Đồng bộ Firebase Realtime DB: TẮT (chế độ cục bộ)")
+
     print(f"EV Charger API đang chạy tại http://{host}:{port}")
     print(f"Trang điều khiển kịch bản: http://{host}:{port}/sim")
     print(f"Endpoint dữ liệu cảm biến: http://{host}:{port}/sensors")
@@ -689,6 +870,9 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nĐã dừng EV Charger API.")
     finally:
+        stop_event.set()
+        if sync_thread is not None:
+            sync_thread.join(timeout=2.0)
         server.server_close()
 
 
