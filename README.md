@@ -20,7 +20,7 @@
 
 ## Tính năng chính
 
-- **Giao diện PyQt5 chuẩn mẫu môn học & sắc nét trên Windows High-DPI:** header nền trắng 3 cột gồm logo HCMUTE (render 1:1 theo `devicePixelRatioF()`, ưu tiên SVG nếu có), thông tin trường/khoa/môn học và họ tên/MSSV sinh viên; dải tiêu đề đề tài kèm nguồn dữ liệu và đồng hồ cập nhật; widget chuẩn `QMainWindow`/`QFrame`/`QPushButton` kèm QSS hiện đại, nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg` tự cân lề theo kích thước cửa sổ, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
+- **Giao diện PyQt5 thiết kế bằng Qt Designer (`ui/dashboard.ui`):** sử dụng `QGroupBox`, `QLCDNumber`, `QPushButton`, `QStatusBar` chuẩn và nạp trực tiếp qua `PyQt5.uic.loadUi()`; header trắng 3 cột gồm logo HCM-UTE (render 1:1 theo `devicePixelRatioF()`, ưu tiên SVG nếu có), thông tin trường/khoa/môn học và họ tên/MSSV sinh viên; nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg` tự cân lề theo kích thước cửa sổ, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
 - **Đồng bộ 2 chiều Firebase Realtime Database & phản hồi vòng kín:**
   - `/ev_charger/sensors.json`: máy chủ `ev_monitor/sensor_api.py` đẩy số đo mới mỗi 2 giây (trừ khi bật kịch bản `fault_api`).
   - `/ev_charger/controls.json`: 2 ô điều khiển `Quạt hút khí` (`fan`) và `Sạc điện` (`charging`, tương thích ngược `charger_cutoff`) kèm 4 icon trạng thái PNG `ON`/`OFF` riêng trong `assets/devices/`.
@@ -135,9 +135,12 @@ ev-charger-safety-aiot/
 │   ├── firebase_client.py       # Kết nối Firebase Realtime DB REST API & nạp .env
 │   ├── monitor_engine.py        # Cấu hình, validation, nạp/suy luận LSTM, cảnh báo 3 cấp, CSV logger
 │   ├── sensor_api.py            # API HTTP cục bộ, /controls, /sim đồng bộ Firebase, /sim/shutdown
-│   ├── dashboard.py             # Giao diện Desktop PyQt5 + FigureCanvasQTAgg High-DPI
+│   ├── dashboard.py             # Nạp trực tiếp ui/dashboard.ui + nhúng 3 đồ thị Matplotlib High-DPI
 │   ├── launcher.py              # Trình điều phối sensor_api + /sim + dashboard
 │   └── train_gas_lstm.py        # Huấn luyện GasLSTM trên PyTorch CPU -> torch.export
+├── ui/
+│   ├── dashboard.ui             # Giao diện Qt Designer (QGroupBox, QLCDNumber, QStatusBar)
+│   └── resources.qrc            # Khai báo tài nguyên ảnh tương đối (logo HCM-UTE & icon thiết bị)
 ├── models/
 │   ├── gas_lstm_forecast.pt
 │   └── gas_lstm_metadata.json

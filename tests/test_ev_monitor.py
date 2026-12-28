@@ -21,13 +21,13 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from ev_monitor.dashboard import (  # noqa: E402
+    DEFAULT_UI_PATH,
     DEVICES_ASSETS_DIR,
     DEVICE_ICON_FILES,
     EvChargerWindow,
     RenderSnapshot,
     create_app,
     format_student_header_lines,
-    get_sensor_icon,
     load_device_pixmap,
 )
 from ev_monitor.firebase_client import (  # noqa: E402
@@ -411,13 +411,15 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         self.assertEqual(rows[2][5], "412.00")
 
     def test_pyqt5_window_render_controls_and_footer(self) -> None:
-        self.assertIs(get_sensor_icon(0, "normal"), get_sensor_icon(0, "normal"))
-        self.assertIsNot(get_sensor_icon(2, "normal"), get_sensor_icon(2, "early_warning"))
+        self.assertTrue(DEFAULT_UI_PATH.is_file(), f"Thiếu file UI: {DEFAULT_UI_PATH}")
+        import xml.etree.ElementTree as ET
+        ET.parse(DEFAULT_UI_PATH)
         self.assertEqual(format_student_header_lines("Võ Anh Quân - 24119180"), ("VÕ ANH QUÂN", "MSSV: 24119180"))
         self.assertEqual(format_student_header_lines("Nguyen Van A - MSSV: 123456"), ("NGUYEN VAN A", "MSSV: 123456"))
         self.assertEqual(format_student_header_lines("Single Name"), ("SINGLE NAME", ""))
 
         from PIL import Image as PilImage
+        from PyQt5.QtWidgets import QWidget
 
         app = create_app()
         for (dev_key, dev_on), fname in DEVICE_ICON_FILES.items():
@@ -444,6 +446,17 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
             data_source="local",
         )
         win = EvChargerWindow(config=cfg, start_workers=False)
+        required_names = (
+            "lbl_logo", "lbl_title", "lbl_student",
+            "lcd_temp", "lcd_hum", "lcd_gas",
+            "lbl_temp_state", "lbl_hum_state", "lbl_gas_state",
+            "lbl_fan_img", "lbl_fan_state", "btn_fan_on", "btn_fan_off",
+            "lbl_charge_img", "lbl_charge_state", "btn_charge_on", "btn_charge_off",
+            "chart_temp", "chart_hum", "chart_gas",
+        )
+        for name in required_names:
+            self.assertIsNotNone(win.findChild(QWidget, name), f"Thiếu objectName: {name}")
+
         win.resize(1440, 860)
         ts0 = 1798311000.0
         rows = tuple((ts0 + i * 2.0, 34.0 + i * 0.2, 60.0, 290.0 + i * 4.5) for i in range(18))
@@ -456,7 +469,7 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
                 SensorStatus("normal", "Bình thường"),
                 SensorStatus("early_warning", "Cảnh báo sớm", "Dự báo vượt ngưỡng ~6 s", 6),
             ),
-            ml_state="LSTM · +12 s",
+            ml_state="LSTM (+12s)",
             live_mae=5.4,
             error=False,
             connected=True,
@@ -468,38 +481,40 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         win.apply_snapshot(snap)
         app.processEvents()
 
-        self.assertIsNotNone(win._logo_lbl.pixmap())
-        self.assertFalse(win._logo_lbl.pixmap().isNull())
-        self.assertEqual(win._student_name_lbl.text(), "VÕ ANH QUÂN")
-        self.assertEqual(win._student_id_lbl.text(), "MSSV: 24119180")
-        self.assertFalse(hasattr(win, "_footer_student"))
-        self.assertNotIn("CSV ·", win._footer_ml.text())
-        self.assertIn("LSTM", win._footer_ml.text())
-        self.assertIn("MAE 5.4 ppm", win._footer_ml.text())
+        self.assertIsNotNone(win.lbl_logo.pixmap())
+        self.assertFalse(win.lbl_logo.pixmap().isNull())
+        self.assertEqual(win.lbl_student.text(), "VÕ ANH QUÂN\nMSSV: 24119180")
+        self.assertAlmostEqual(win.lcds[0].value(), 37.4, places=1)
+        self.assertAlmostEqual(win.lcds[1].value(), 60.0, places=1)
+        self.assertAlmostEqual(win.lcds[2].value(), 366.0, places=0)
+        self.assertNotIn("CSV", win.lbl_status_lstm.text())
+        self.assertIn("LSTM", win.lbl_status_lstm.text())
+        self.assertIn("MAE: 5.4 ppm", win.lbl_status_lstm.text())
+        self.assertIn("Firebase - Đã kết nối", win.lbl_status_conn.text())
         self.assertTrue(win._controls.fan)
         self.assertTrue(win._controls.charging)
-        self.assertEqual(win.control_panel.state_labels["fan"].text(), "ĐANG BẬT")
-        self.assertEqual(win.control_panel.state_labels["charging"].text(), "ĐANG SẠC")
+        self.assertEqual(win.lbl_fan_state.text(), "ĐANG BẬT")
+        self.assertEqual(win.lbl_charge_state.text(), "ĐANG SẠC")
 
-        win.control_panel.set_controls(ControlState(fan=False, charging=False, updated_by="test"))
-        self.assertEqual(win.control_panel.state_labels["fan"].text(), "TẮT")
-        self.assertEqual(win.control_panel.state_labels["charging"].text(), "ĐÃ NGẮT")
-        dpr_now = win.control_panel._dpr
+        win.set_controls(ControlState(fan=False, charging=False, updated_by="test"))
+        self.assertEqual(win.lbl_fan_state.text(), "TẮT")
+        self.assertEqual(win.lbl_charge_state.text(), "ĐÃ NGẮT")
+        dpr_now = win._last_dpr
         self.assertEqual(
-            win.control_panel.icon_labels["fan"].pixmap().cacheKey(),
+            win.lbl_fan_img.pixmap().cacheKey(),
             load_device_pixmap("fan", False, 52, dpr=dpr_now).cacheKey(),
         )
         self.assertEqual(
-            win.control_panel.icon_labels["charging"].pixmap().cacheKey(),
+            win.lbl_charge_img.pixmap().cacheKey(),
             load_device_pixmap("charging", False, 52, dpr=dpr_now).cacheKey(),
         )
-        win.control_panel.set_controls(ControlState(fan=True, charging=True, updated_by="test"))
+        win.set_controls(ControlState(fan=True, charging=True, updated_by="test"))
         self.assertEqual(
-            win.control_panel.icon_labels["fan"].pixmap().cacheKey(),
+            win.lbl_fan_img.pixmap().cacheKey(),
             load_device_pixmap("fan", True, 52, dpr=dpr_now).cacheKey(),
         )
         self.assertEqual(
-            win.control_panel.icon_labels["charging"].pixmap().cacheKey(),
+            win.lbl_charge_img.pixmap().cacheKey(),
             load_device_pixmap("charging", True, 52, dpr=dpr_now).cacheKey(),
         )
         pix = win.grab()
