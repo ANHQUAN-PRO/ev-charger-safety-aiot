@@ -225,8 +225,16 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
     }
     .sync-bar .fb-ok { color: var(--green); font-weight: 600; }
     .sync-bar .fb-err { color: var(--red); font-weight: 600; }
-    .sync-bar .ctrl-on { color: var(--amber); font-weight: 600; }
+    .sync-bar .ctrl-on { color: #0284c7; font-weight: 600; }
+    .sync-bar .ctrl-ok { color: var(--green); font-weight: 600; }
     .sync-bar .ctrl-cut { color: var(--red); font-weight: 600; }
+    .fb-feedback {
+      width: 100%;
+      padding-top: 5px;
+      border-top: 1px dashed #dce4ed;
+      color: #475569;
+      font-size: 12px;
+    }
     .guide {
       margin-top: 16px;
       padding-top: 12px;
@@ -284,7 +292,8 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
 
     <div class="sync-bar">
       <span id="fb-status">Chế độ cục bộ</span>
-      <span id="ctrl-status">Quạt hút: TẮT | Ngắt sạc: TẮT</span>
+      <span id="ctrl-status">Quạt hút: TẮT | Sạc điện: ĐANG SẠC</span>
+      <span id="feedback-status" class="fb-feedback">Phản hồi: Không</span>
     </div>
 
     <div class="guide">
@@ -359,11 +368,20 @@ SIM_PAGE_HTML = """<!DOCTYPE html>
       }
 
       const ctrl = data.controls || {};
-      const fanTxt = ctrl.fan ? "BẬT" : "TẮT";
-      const cutTxt = ctrl.charger_cutoff ? "BẬT" : "TẮT";
+      const fanOn = Boolean(ctrl.fan);
+      const isCharging = typeof ctrl.charging === "boolean"
+        ? ctrl.charging
+        : !Boolean(ctrl.charger_cutoff);
+      const fanTxt = fanOn ? "BẬT" : "TẮT";
+      const chargeTxt = isCharging ? "ĐANG SẠC" : "ĐÃ NGẮT";
       const ctrlEl = document.getElementById("ctrl-status");
-      ctrlEl.textContent = "Quạt hút: " + fanTxt + " | Ngắt sạc: " + cutTxt;
-      ctrlEl.className = ctrl.charger_cutoff ? "ctrl-cut" : (ctrl.fan ? "ctrl-on" : "");
+      ctrlEl.textContent = "Quạt hút: " + fanTxt + " | Sạc điện: " + chargeTxt;
+      ctrlEl.className = !isCharging ? "ctrl-cut" : (fanOn ? "ctrl-on" : "ctrl-ok");
+
+      const fbLine = document.getElementById("feedback-status");
+      if (fbLine) {
+        fbLine.textContent = "Phản hồi: " + (data.feedback_status || "Không");
+      }
     }
 
     async function refreshStatus() {
@@ -432,8 +450,19 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def describe_feedback(controls: ControlState) -> str:
+    """Mô tả ngắn trạng thái phản hồi vật lý vòng kín từ 2 thiết bị điều khiển."""
+    if controls.fan and not controls.charging:
+        return "Ngắt sạc + Hút khí"
+    if controls.fan and controls.charging:
+        return "Đang hút khí xả nền"
+    if not controls.fan and not controls.charging:
+        return "Đã ngắt sạc (hạ chậm)"
+    return "Không"
+
+
 class SimulatorState:
-    """Quản lý trạng thái kịch bản và gói dữ liệu ngoài an toàn đa luồng."""
+    """Quản lý trạng thái kịch bản, phản hồi vòng kín và dữ liệu ngoài an toàn đa luồng."""
 
     def __init__(self, external_ttl: float = DEFAULT_EXTERNAL_TTL, seed: int | None = None) -> None:
         self._lock = threading.Lock()
@@ -442,6 +471,11 @@ class SimulatorState:
         self._mode = "normal"
         self._pre_fault_step = 0
         self._normal_state = [31.2, 58.5, 208.0]
+        self._sim_temp = 31.2
+        self._sim_hum = 58.5
+        self._sim_gas = 208.0
+        self._inertia_weight = 0.0
+        self._last_sim_ts: float | None = None
         self._external_reading: dict[str, Any] | None = None
         self._external_received_at = 0.0
         self._controls = ControlState()
@@ -470,7 +504,7 @@ class SimulatorState:
     def set_controls(self, state: ControlState) -> ControlState:
         stamped = ControlState(
             fan=bool(state.fan),
-            charger_cutoff=bool(state.charger_cutoff),
+            charging=bool(state.charging),
             updated_by=state.updated_by or "api",
             timestamp=state.timestamp if state.timestamp > 0 else time.time(),
         )
@@ -528,9 +562,10 @@ class SimulatorState:
             "timestamp": round(now, 3),
         }
 
-    def _next_pre_fault_locked(self, now: float) -> dict[str, Any]:
+    def _next_pre_fault_locked(self, now: float, advance_step: bool = True) -> dict[str, Any]:
         step = self._pre_fault_step
-        self._pre_fault_step += 1
+        if advance_step:
+            self._pre_fault_step += 1
         if step <= 20:
             progress = step / 20.0
             gas = 260.0 + progress * 205.0 + self._rng.uniform(-2.0, 2.0)
@@ -559,6 +594,73 @@ class SimulatorState:
             "timestamp": round(now, 3),
         }
 
+    def _compute_dt_locked(self, now: float) -> float:
+        if self._last_sim_ts is None:
+            dt = 2.0
+        else:
+            elapsed = now - self._last_sim_ts
+            dt = 2.0 if elapsed < 0.25 else _clamp(elapsed, 0.5, 6.0)
+        self._last_sim_ts = now
+        return dt
+
+    def _apply_closed_loop_locked(self, raw: dict[str, Any], dt: float) -> dict[str, Any]:
+        fan = self._controls.fan
+        charging = self._controls.charging
+        raw_t = float(raw["temperature"])
+        raw_h = float(raw["humidity"])
+        raw_g = float(raw["gas"])
+
+        if not fan and charging:
+            if self._inertia_weight <= 0.01:
+                self._inertia_weight = 0.0
+                self._sim_temp = raw_t
+                self._sim_hum = raw_h
+                self._sim_gas = raw_g
+                return raw
+            decay = math.exp(-dt / 6.0)
+            alpha = 1.0 - decay
+            self._inertia_weight *= decay
+            self._sim_temp += alpha * (raw_t - self._sim_temp)
+            self._sim_hum += alpha * (raw_h - self._sim_hum)
+            self._sim_gas += alpha * (raw_g - self._sim_gas)
+            if self._inertia_weight <= 0.01:
+                self._inertia_weight = 0.0
+        else:
+            self._inertia_weight = 1.0
+            if fan and not charging:
+                eq_t, eq_h, eq_g = 28.5, 56.5, 185.0
+                tau_t, tau_h, tau_g = 8.0, 10.0, 11.0
+            elif fan and charging:
+                if self._mode == "spike":
+                    eq_t, eq_h, eq_g = 34.0, 58.0, 245.0
+                    tau_t, tau_h, tau_g = 12.0, 14.0, 15.0
+                else:
+                    eq_t, eq_h, eq_g = 29.0, 56.5, 190.0
+                    tau_t, tau_h, tau_g = 10.0, 12.0, 9.0
+            else:
+                # fan=False, charging=False -> ngắt nguồn sinh nhiệt/khí mới, hạ chậm
+                eq_t = min(raw_t, 32.0)
+                eq_h = min(raw_h, 60.0)
+                eq_g = min(raw_g, 290.0)
+                tau_t, tau_h, tau_g = 16.0, 20.0, 32.0
+
+            self._sim_temp += (1.0 - math.exp(-dt / tau_t)) * (eq_t - self._sim_temp) + self._rng.uniform(-0.08, 0.08)
+            self._sim_hum += (1.0 - math.exp(-dt / tau_h)) * (eq_h - self._sim_hum) + self._rng.uniform(-0.2, 0.2)
+            self._sim_gas += (1.0 - math.exp(-dt / tau_g)) * (eq_g - self._sim_gas) + self._rng.uniform(-1.5, 1.5)
+
+        t_out = _clamp(self._sim_temp, 24.0, 120.0)
+        h_out = _clamp(self._sim_hum, 35.0, 95.0)
+        g_out = max(140.0, self._sim_gas)
+        self._sim_temp, self._sim_hum, self._sim_gas = t_out, h_out, g_out
+        return {
+            "temperature": round(t_out, 2),
+            "humidity": round(h_out, 2),
+            "gas": round(g_out, 2),
+            "scenario": raw["scenario"],
+            "source": raw["source"],
+            "timestamp": raw["timestamp"],
+        }
+
     def read_sensors(self, now: float | None = None) -> tuple[int, dict[str, Any]]:
         ts = time.time() if now is None else now
         with self._lock:
@@ -580,12 +682,14 @@ class SimulatorState:
                 self._external_reading = None
                 self._external_received_at = 0.0
 
+            dt = self._compute_dt_locked(ts)
             if self._mode == "pre_fault":
-                reading = self._next_pre_fault_locked(ts)
+                raw = self._next_pre_fault_locked(ts, advance_step=self._controls.charging)
             elif self._mode == "spike":
-                reading = self._next_spike_locked(ts)
+                raw = self._next_spike_locked(ts)
             else:
-                reading = self._next_normal_locked(ts)
+                raw = self._next_normal_locked(ts)
+            reading = self._apply_closed_loop_locked(raw, dt)
             self._last_reading = dict(reading)
             return HTTPStatus.OK, reading
 
@@ -605,6 +709,7 @@ class SimulatorState:
                 "sensors_http_status": http_status,
                 "last_reading": dict(self._last_reading) if self._mode != "fault_api" else None,
                 "controls": self._controls.to_dict(),
+                "feedback_status": describe_feedback(self._controls),
                 "firebase_enabled": self._firebase_enabled,
                 "firebase_synced": self._firebase_synced,
                 "firebase_status": self._firebase_status,
@@ -737,7 +842,7 @@ def _build_handler(
             saved = state.set_controls(
                 ControlState(
                     fan=parsed.fan,
-                    charger_cutoff=parsed.charger_cutoff,
+                    charging=parsed.charging,
                     updated_by=parsed.updated_by if parsed.updated_by != "unknown" else "api",
                     timestamp=time.time(),
                 )

@@ -9,6 +9,7 @@ Firebase Realtime Database / API cục bộ và dự báo đa bước LSTM (+12 
 
 from __future__ import annotations
 
+import io
 import math
 import os
 import sys
@@ -35,8 +36,8 @@ if _QT_PLUGINS_DIR.is_dir():
     if _QT_PLATFORMS_DIR.is_dir():
         os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(_QT_PLATFORMS_DIR))
 
-from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QIcon, QImage, QPixmap
+from PyQt5.QtCore import QObject, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QFont, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -95,15 +96,17 @@ GREEN, GREEN_BG = "#087A56", "#E6F7F0"
 AMBER, AMBER_BG = "#B45309", "#FEF3C7"
 RED, RED_BG = "#C43445", "#FDE9ED"
 ORANGE, BLUE, TEAL, PURPLE = "#EB6B27", "#2479DE", "#009381", "#7852CA"
+DEFAULT_HCMUTE_SVG_PATH = REPO_ROOT / "assets" / "logo_hcmute.svg"
 DEFAULT_HCMUTE_LOGO_PATH = REPO_ROOT / "assets" / "logo_hcmute.png"
 DEVICES_ASSETS_DIR = REPO_ROOT / "assets" / "devices"
 DEVICE_ICON_FILES: dict[tuple[str, bool], str] = {
     ("fan", False): "fan_off.png",
     ("fan", True): "fan_on.png",
-    ("charger_cutoff", False): "charger_cutoff_off.png",
-    ("charger_cutoff", True): "charger_cutoff_on.png",
+    ("charging", True): "charger_on.png",
+    ("charging", False): "charger_off.png",
 }
-_DEVICE_PIXMAP_CACHE: dict[tuple[str, bool, int], QPixmap] = {}
+_DEVICE_PIXMAP_CACHE: dict[tuple[str, bool, int, int], QPixmap] = {}
+_HCMUTE_PIXMAP_CACHE: dict[tuple[str, int, int], QPixmap] = {}
 
 _SUPERSAMPLE = 256
 _FINAL_ICON_PX = 128
@@ -336,38 +339,122 @@ def get_sensor_icon(idx: int, level: str) -> Image.Image:
     return icon
 
 
-def pil_to_qpixmap(img: Image.Image, target_px: int) -> QPixmap:
-    """Chuyển ảnh PIL RGBA sang QPixmap sắc nét cho High-DPI."""
-    rgba = img.convert("RGBA")
+def _normalize_dpr(dpr: float | None) -> float:
+    if dpr is None or not math.isfinite(dpr) or dpr <= 0.0:
+        return 1.0
+    return max(1.0, min(4.0, float(dpr)))
+
+
+def _pil_rgba_to_hidpi_pixmap(rgba: Image.Image, target_w: int, target_h: int, dpr: float) -> QPixmap:
+    """Chuyển ảnh PIL RGBA đã pre-filter LANCZOS sang QPixmap sắc nét 1:1 theo pixel vật lý."""
+    safe_dpr = _normalize_dpr(dpr)
+    phys_w = max(1, round(target_w * safe_dpr))
+    phys_h = max(1, round(target_h * safe_dpr))
+    if rgba.size != (phys_w, phys_h):
+        rgba = rgba.resize((phys_w, phys_h), Image.Resampling.LANCZOS)
     data = rgba.tobytes("raw", "RGBA")
     qimg = QImage(data, rgba.width, rgba.height, rgba.width * 4, QImage.Format_RGBA8888).copy()
     pix = QPixmap.fromImage(qimg)
-    return pix.scaled(target_px * 2, target_px * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pix = pix.scaled(phys_w, phys_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pix.setDevicePixelRatio(safe_dpr)
+    return pix
+
+
+def pil_to_qpixmap(img: Image.Image, target_px: int, dpr: float = 1.0) -> QPixmap:
+    """Chuyển ảnh PIL RGBA sang QPixmap sắc nét chuẩn High-DPI theo devicePixelRatioF."""
+    return _pil_rgba_to_hidpi_pixmap(img.convert("RGBA"), target_px, target_px, dpr)
 
 
 def load_hcmute_logo_pixmap(
-    target_height: int = 80,
+    target_height: int = 78,
     logo_path: Path | None = None,
+    dpr: float = 1.0,
 ) -> QPixmap | None:
-    """Nạp logo HCMUTE thật qua bytes để tránh lỗi đường dẫn Unicode trên Windows."""
-    path = logo_path or DEFAULT_HCMUTE_LOGO_PATH
+    """Nạp logo HCMUTE thật (ưu tiên SVG gốc nếu có, hoặc PNG pre-filter LANCZOS) chuẩn High-DPI."""
+    safe_dpr = _normalize_dpr(dpr)
+    if logo_path is not None:
+        path = logo_path
+    elif DEFAULT_HCMUTE_SVG_PATH.is_file():
+        path = DEFAULT_HCMUTE_SVG_PATH
+    else:
+        path = DEFAULT_HCMUTE_LOGO_PATH
     if not path.is_file():
         return None
+
+    cache_key = (str(path), target_height, round(safe_dpr * 100))
+    if cache_key in _HCMUTE_PIXMAP_CACHE:
+        return _HCMUTE_PIXMAP_CACHE[cache_key]
+
     try:
-        data = path.read_bytes()
+        raw_bytes = path.read_bytes()
     except OSError:
         return None
-    pix = QPixmap()
-    if not pix.loadFromData(data):
+
+    if path.suffix.lower() == ".svg":
+        try:
+            from PyQt5.QtSvg import QSvgRenderer
+
+            renderer = QSvgRenderer(raw_bytes)
+            if not renderer.isValid():
+                return None
+            default_size = renderer.defaultSize()
+            ratio = (default_size.width() / default_size.height()) if default_size.height() > 0 else 1.0
+            phys_h = max(1, round(target_height * safe_dpr))
+            phys_w = max(1, round(phys_h * ratio))
+            pix = QPixmap(QSize(phys_w, phys_h))
+            pix.fill(Qt.transparent)
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            renderer.render(painter)
+            painter.end()
+            pix.setDevicePixelRatio(safe_dpr)
+            _HCMUTE_PIXMAP_CACHE[cache_key] = pix
+            return pix
+        except Exception:
+            return None
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgba = img.convert("RGBA")
+            # Cắt bớt viền trong suốt thừa (giữ đệm nhỏ ~2%) để logo nét và cân khung
+            bbox = rgba.getbbox()
+            if bbox:
+                pad_x = round((bbox[2] - bbox[0]) * 0.02)
+                pad_y = round((bbox[3] - bbox[1]) * 0.02)
+                crop_box = (
+                    max(0, bbox[0] - pad_x),
+                    max(0, bbox[1] - pad_y),
+                    min(rgba.width, bbox[2] + pad_x),
+                    min(rgba.height, bbox[3] + pad_y),
+                )
+                rgba = rgba.crop(crop_box)
+            ratio = rgba.width / rgba.height if rgba.height > 0 else 1.0
+            target_w = max(1, round(target_height * ratio))
+            phys_w = max(1, round(target_w * safe_dpr))
+            phys_h = max(1, round(target_height * safe_dpr))
+            resized = rgba.resize((phys_w, phys_h), Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
         return None
-    scaled = pix.scaledToHeight(target_height * 2, Qt.SmoothTransformation)
-    scaled.setDevicePixelRatio(2.0)
-    return scaled
+
+    data = resized.tobytes("raw", "RGBA")
+    qimg = QImage(data, resized.width, resized.height, resized.width * 4, QImage.Format_RGBA8888).copy()
+    pix = QPixmap.fromImage(qimg)
+    pix = pix.scaled(phys_w, phys_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pix.setDevicePixelRatio(safe_dpr)
+    _HCMUTE_PIXMAP_CACHE[cache_key] = pix
+    return pix
 
 
-def load_device_pixmap(key: str, is_on: bool, target_px: int = 52) -> QPixmap | None:
-    """Nạp và cache icon PNG trạng thái thiết bị qua bytes (an toàn đường dẫn Unicode)."""
-    cache_key = (key, bool(is_on), target_px)
+def load_device_pixmap(
+    key: str,
+    is_on: bool,
+    target_px: int = 52,
+    dpr: float = 1.0,
+) -> QPixmap | None:
+    """Nạp và cache icon PNG trạng thái thiết bị qua bytes, chuẩn High-DPI theo devicePixelRatioF."""
+    safe_dpr = _normalize_dpr(dpr)
+    cache_key = (key, bool(is_on), target_px, round(safe_dpr * 100))
     if cache_key in _DEVICE_PIXMAP_CACHE:
         return _DEVICE_PIXMAP_CACHE[cache_key]
     filename = DEVICE_ICON_FILES.get((key, bool(is_on)))
@@ -377,16 +464,20 @@ def load_device_pixmap(key: str, is_on: bool, target_px: int = 52) -> QPixmap | 
     if not path.is_file():
         return None
     try:
-        data = path.read_bytes()
-    except OSError:
+        raw_bytes = path.read_bytes()
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgba = img.convert("RGBA")
+            phys_px = max(1, round(target_px * safe_dpr))
+            resized = rgba.resize((phys_px, phys_px), Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
         return None
-    pix = QPixmap()
-    if not pix.loadFromData(data):
-        return None
-    scaled = pix.scaled(target_px * 2, target_px * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-    scaled.setDevicePixelRatio(2.0)
-    _DEVICE_PIXMAP_CACHE[cache_key] = scaled
-    return scaled
+    data = resized.tobytes("raw", "RGBA")
+    qimg = QImage(data, resized.width, resized.height, resized.width * 4, QImage.Format_RGBA8888).copy()
+    pix = QPixmap.fromImage(qimg)
+    pix = pix.scaled(phys_px, phys_px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pix.setDevicePixelRatio(safe_dpr)
+    _DEVICE_PIXMAP_CACHE[cache_key] = pix
+    return pix
 
 
 def format_student_header_lines(student_label: str) -> tuple[str, str]:
@@ -431,6 +522,7 @@ class MetricCardWidget(QFrame):
         self._unit = unit
         self._limit = limit
         self._icon_size = 54
+        self._dpr = 1.0
         self.setObjectName("Card")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -443,8 +535,10 @@ class MetricCardWidget(QFrame):
 
         self._icon_lbl = QLabel()
         self._icon_lbl.setFixedSize(self._icon_size, self._icon_size)
-        self._icon_lbl.setScaledContents(True)
+        self._icon_lbl.setScaledContents(False)
+        self._icon_lbl.setAlignment(Qt.AlignCenter)
         self._last_tone = ""
+        self._last_level = "waiting"
         self._set_icon("waiting")
         top.addWidget(self._icon_lbl, 0, Qt.AlignVCenter)
 
@@ -478,11 +572,19 @@ class MetricCardWidget(QFrame):
         self._detail_lbl.setVisible(False)
         root.addWidget(self._detail_lbl)
 
+    def refresh_dpr(self, dpr: float) -> None:
+        safe_dpr = _normalize_dpr(dpr)
+        if abs(safe_dpr - self._dpr) > 0.01:
+            self._dpr = safe_dpr
+            self._last_tone = ""
+            self._set_icon(self._last_level)
+
     def _set_icon(self, level: str) -> None:
+        self._last_level = level
         tone = "warning" if level in ("warning", "error") else ("early" if level == "early_warning" else "normal")
         if tone != self._last_tone:
             self._last_tone = tone
-            self._icon_lbl.setPixmap(pil_to_qpixmap(get_sensor_icon(self._idx, level), self._icon_size))
+            self._icon_lbl.setPixmap(pil_to_qpixmap(get_sensor_icon(self._idx, level), self._icon_size, self._dpr))
 
     def update_metric(self, value: float | None, status: SensorStatus) -> None:
         self._set_icon(status.level)
@@ -521,8 +623,10 @@ class DeviceControlPanel(QFrame):
         self.setObjectName("Card")
         self._state = ControlState()
         self._icon_size = 52
-        self._icon_states: dict[str, bool] = {}
+        self._dpr = 1.0
+        self._icon_states: dict[str, tuple[bool, int]] = {}
         self.icon_labels: dict[str, QLabel] = {}
+        self.state_labels: dict[str, QLabel] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 12)
@@ -535,28 +639,42 @@ class DeviceControlPanel(QFrame):
         tiles_row = QHBoxLayout()
         tiles_row.setSpacing(10)
 
-        self._rows: dict[str, tuple[QFrame, QLabel, QLabel, QPushButton, QPushButton, str, str, str, str, str, str]] = {}
+        self._rows: dict[str, tuple[QFrame, QLabel, QLabel, QPushButton, QPushButton, dict[str, str]]] = {}
         self._add_tile(
             tiles_row,
             key="fan",
             name="Quạt hút khí",
-            off_text="TẮT",
-            on_text="ĐANG BẬT",
-            off_text_color="#64748B",
-            on_color="#0284C7",
-            on_bg="#F0F9FF",
-            on_border="#BAE6FD",
+            style_cfg={
+                "off_text": "TẮT",
+                "off_text_color": "#475569",
+                "off_bg": "#F8FAFC",
+                "off_border": "#E2E8F0",
+                "off_btn_bg": "#334155",
+                "on_text": "ĐANG BẬT",
+                "on_text_color": "#0284C7",
+                "on_bg": "#F0F9FF",
+                "on_border": "#7DD3FC",
+                "on_btn_bg": "#0284C7",
+            },
+            initial_on=False,
         )
         self._add_tile(
             tiles_row,
-            key="charger_cutoff",
-            name="Ngắt nguồn sạc",
-            off_text="BÌNH THƯỜNG",
-            on_text="ĐÃ NGẮT",
-            off_text_color="#16A34A",
-            on_color="#DC2626",
-            on_bg="#FEF2F2",
-            on_border="#FECACA",
+            key="charging",
+            name="Sạc điện",
+            style_cfg={
+                "off_text": "ĐÃ NGẮT",
+                "off_text_color": "#DC2626",
+                "off_bg": "#FEF2F2",
+                "off_border": "#FCA5A5",
+                "off_btn_bg": "#DC2626",
+                "on_text": "ĐANG SẠC",
+                "on_text_color": "#16A34A",
+                "on_bg": "#F0FDF4",
+                "on_border": "#86EFAC",
+                "on_btn_bg": "#16A34A",
+            },
+            initial_on=True,
         )
         layout.addLayout(tiles_row)
 
@@ -565,12 +683,8 @@ class DeviceControlPanel(QFrame):
         parent_layout: QHBoxLayout,
         key: str,
         name: str,
-        off_text: str,
-        on_text: str,
-        off_text_color: str,
-        on_color: str,
-        on_bg: str,
-        on_border: str,
+        style_cfg: dict[str, str],
+        initial_on: bool,
     ) -> None:
         tile = QFrame()
         tile.setObjectName("ControlTile")
@@ -591,10 +705,11 @@ class DeviceControlPanel(QFrame):
         lbl_name.setAlignment(Qt.AlignCenter)
         col.addWidget(lbl_name)
 
-        lbl_state = QLabel(off_text)
+        lbl_state = QLabel(style_cfg["on_text"] if initial_on else style_cfg["off_text"])
         lbl_state.setObjectName("ControlState")
         lbl_state.setAlignment(Qt.AlignCenter)
         col.addWidget(lbl_state)
+        self.state_labels[key] = lbl_state
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 3, 0, 0)
@@ -614,50 +729,36 @@ class DeviceControlPanel(QFrame):
         col.addLayout(btn_row)
 
         parent_layout.addWidget(tile, 1)
-        self._rows[key] = (
-            tile,
-            lbl_icon,
-            lbl_state,
-            btn_on,
-            btn_off,
-            off_text,
-            on_text,
-            off_text_color,
-            on_color,
-            on_bg,
-            on_border,
-        )
-        self._apply_row(key, False)
+        self._rows[key] = (tile, lbl_icon, lbl_state, btn_on, btn_off, style_cfg)
+        self._apply_row(key, initial_on)
+
+    def refresh_dpr(self, dpr: float) -> None:
+        safe_dpr = _normalize_dpr(dpr)
+        if abs(safe_dpr - self._dpr) > 0.01:
+            self._dpr = safe_dpr
+            self._icon_states.clear()
+            self.set_controls(self._state)
 
     def _apply_row(self, key: str, is_on: bool) -> None:
-        (
-            tile,
-            lbl_icon,
-            lbl_state,
-            btn_on,
-            btn_off,
-            off_text,
-            on_text,
-            off_text_color,
-            on_color,
-            on_bg,
-            on_border,
-        ) = self._rows[key]
+        tile, lbl_icon, lbl_state, btn_on, btn_off, cfg = self._rows[key]
         is_on_bool = bool(is_on)
-        if self._icon_states.get(key) != is_on_bool:
-            pix = load_device_pixmap(key, is_on_bool, self._icon_size)
+        icon_key = (is_on_bool, round(self._dpr * 100))
+        if self._icon_states.get(key) != icon_key:
+            pix = load_device_pixmap(key, is_on_bool, self._icon_size, self._dpr)
             if pix is not None:
                 lbl_icon.setPixmap(pix)
-                self._icon_states[key] = is_on_bool
+                self._icon_states[key] = icon_key
 
         if is_on_bool:
             tile.setStyleSheet(
-                f"QFrame#ControlTile {{ background: {on_bg}; border: 1px solid {on_border}; border-radius: 10px; }}"
+                f"QFrame#ControlTile {{ background: {cfg['on_bg']}; border: 1px solid {cfg['on_border']}; border-radius: 10px; }}"
             )
-            lbl_state.setText(on_text)
-            lbl_state.setStyleSheet(f"color: {on_color}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+            lbl_state.setText(cfg["on_text"])
+            lbl_state.setStyleSheet(
+                f"color: {cfg['on_text_color']}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;"
+            )
             btn_on.setStyleSheet(
-                f"background: {on_color}; color: #FFFFFF; border: none; "
+                f"background: {cfg['on_btn_bg']}; color: #FFFFFF; border: none; "
                 "border-radius: 6px; font-size: 11px; font-weight: 700;"
             )
             btn_off.setStyleSheet(
@@ -666,23 +767,25 @@ class DeviceControlPanel(QFrame):
             )
         else:
             tile.setStyleSheet(
-                "QFrame#ControlTile { background: #F8FAFC; border: 1px solid #E4EBF3; border-radius: 10px; }"
+                f"QFrame#ControlTile {{ background: {cfg['off_bg']}; border: 1px solid {cfg['off_border']}; border-radius: 10px; }}"
             )
-            lbl_state.setText(off_text)
-            lbl_state.setStyleSheet(f"color: {off_text_color}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;")
+            lbl_state.setText(cfg["off_text"])
+            lbl_state.setStyleSheet(
+                f"color: {cfg['off_text_color']}; font-size: 10.5px; font-weight: 700; border: none; background: transparent;"
+            )
             btn_on.setStyleSheet(
                 "background: #FFFFFF; color: #526981; border: 1px solid #CBD5E1; "
                 "border-radius: 6px; font-size: 11px; font-weight: 600;"
             )
             btn_off.setStyleSheet(
-                "background: #334E68; color: #FFFFFF; border: none; "
+                f"background: {cfg['off_btn_bg']}; color: #FFFFFF; border: none; "
                 "border-radius: 6px; font-size: 11px; font-weight: 700;"
             )
 
     def set_controls(self, state: ControlState) -> None:
         self._state = state
         self._apply_row("fan", state.fan)
-        self._apply_row("charger_cutoff", state.charger_cutoff)
+        self._apply_row("charging", state.charging)
 
 
 class SensorChartWidget(QFrame):
@@ -864,8 +967,9 @@ class EvChargerWindow(QMainWindow):
         self.config_obj = config or load_config()
         self.setWindowTitle("AIoT • Giám sát an toàn tủ sạc xe điện")
         self.setMinimumSize(920, 620)
-        icon_pix = load_hcmute_logo_pixmap(48)
-        self.setWindowIcon(QIcon(icon_pix if icon_pix is not None else pil_to_qpixmap(build_logo(), 48)))
+        self._last_dpr = _normalize_dpr(self.devicePixelRatioF())
+        icon_pix = load_hcmute_logo_pixmap(48, dpr=self._last_dpr)
+        self.setWindowIcon(QIcon(icon_pix if icon_pix is not None else pil_to_qpixmap(build_logo(), 48, self._last_dpr)))
 
         self._signals = _WorkerSignals()
         self._signals.snapshot_ready.connect(self.apply_snapshot)
@@ -912,7 +1016,7 @@ class EvChargerWindow(QMainWindow):
         self._logo_lbl = QLabel()
         self._logo_lbl.setScaledContents(False)
         self._logo_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        hcmute_pix = load_hcmute_logo_pixmap(76)
+        hcmute_pix = load_hcmute_logo_pixmap(76, dpr=self._last_dpr)
         if hcmute_pix is not None:
             self._logo_lbl.setPixmap(hcmute_pix)
         left_hdr.addWidget(self._logo_lbl, 0, Qt.AlignLeft | Qt.AlignVCenter)
@@ -1134,12 +1238,28 @@ class EvChargerWindow(QMainWindow):
             print("LSTM load:", type(exc).__name__, exc)
             return None, "LSTM · Lỗi nạp mô hình"
 
+    def _refresh_hidpi_assets(self) -> None:
+        dpr = _normalize_dpr(self.devicePixelRatioF())
+        self._last_dpr = dpr
+        logo_pix = load_hcmute_logo_pixmap(76, dpr=dpr)
+        if logo_pix is not None:
+            self._logo_lbl.setPixmap(logo_pix)
+        for card in self.cards:
+            card.refresh_dpr(dpr)
+        self.control_panel.refresh_dpr(dpr)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        current_dpr = _normalize_dpr(self.devicePixelRatioF())
+        if abs(current_dpr - self._last_dpr) > 0.01:
+            self._refresh_hidpi_assets()
+
     def toggle_device(self, key: str, value: bool) -> None:
-        if key not in ("fan", "charger_cutoff"):
+        if key not in ("fan", "charging"):
             return
         new_state = ControlState(
             fan=value if key == "fan" else self._controls.fan,
-            charger_cutoff=value if key == "charger_cutoff" else self._controls.charger_cutoff,
+            charging=value if key == "charging" else self._controls.charging,
             updated_by="dashboard",
             timestamp=time.time(),
         )

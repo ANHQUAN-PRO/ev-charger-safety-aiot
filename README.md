@@ -20,10 +20,11 @@
 
 ## Tính năng chính
 
-- **Giao diện PyQt5 chuẩn mẫu môn học & sắc nét trên Windows High-DPI:** header nền trắng 3 cột gồm logo HCMUTE, thông tin trường/khoa/môn học và họ tên/MSSV sinh viên; dải tiêu đề đề tài kèm nguồn dữ liệu và đồng hồ cập nhật; widget chuẩn `QMainWindow`/`QFrame`/`QPushButton` kèm QSS hiện đại, nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg` tự cân lề theo kích thước cửa sổ, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
-- **Đồng bộ 2 chiều Firebase Realtime Database:**
+- **Giao diện PyQt5 chuẩn mẫu môn học & sắc nét trên Windows High-DPI:** header nền trắng 3 cột gồm logo HCMUTE (render 1:1 theo `devicePixelRatioF()`, ưu tiên SVG nếu có), thông tin trường/khoa/môn học và họ tên/MSSV sinh viên; dải tiêu đề đề tài kèm nguồn dữ liệu và đồng hồ cập nhật; widget chuẩn `QMainWindow`/`QFrame`/`QPushButton` kèm QSS hiện đại, nhúng 3 đồ thị Matplotlib qua `FigureCanvasQTAgg` tự cân lề theo kích thước cửa sổ, mặc định mở phóng to toàn màn hình (`showMaximized()`), tách luồng mạng nền để không đơ giao diện.
+- **Đồng bộ 2 chiều Firebase Realtime Database & phản hồi vòng kín:**
   - `/ev_charger/sensors.json`: máy chủ `ev_monitor/sensor_api.py` đẩy số đo mới mỗi 2 giây (trừ khi bật kịch bản `fault_api`).
-  - `/ev_charger/controls.json`: 2 ô điều khiển `Quạt hút khí` và `Ngắt nguồn sạc` trên PyQt5 (kèm 4 icon trạng thái PNG `ON`/`OFF` riêng trong `assets/devices/`) ghi trực tiếp lên Firebase và hiển thị phản hồi trên `/sim`.
+  - `/ev_charger/controls.json`: 2 ô điều khiển `Quạt hút khí` (`fan`) và `Sạc điện` (`charging`, tương thích ngược `charger_cutoff`) kèm 4 icon trạng thái PNG `ON`/`OFF` riêng trong `assets/devices/`.
+  - **Phản hồi vật lý vòng kín:** khi bật `Quạt hút khí` hoặc ngắt `Sạc điện`, mô hình quán tính bậc 1 kéo nhiệt độ, độ ẩm và khí thoát giảm mượt dần (ngắt sạc giúp kìm đà tăng, kết hợp quạt kéo khí từ vùng đột biến xuống dưới `400 ppm` sau khoảng `4–8` chu kỳ) để đuôi dự báo LSTM `+12 s` phản ánh rõ xu hướng hạ.
 - **Dự báo đa bước bằng mô hình LSTM thật (PyTorch CPU):** nhận cửa sổ `12` mẫu (`24 s`), dự báo trước `6` bước (`+12 s`), vẽ đuôi nét đứt màu tím kèm dải sai số `± Test MAE`.
 - **Cảnh báo 3 cấp:**
   - Xanh (`Bình thường`): giá trị hiện tại và dự báo đều dưới ngưỡng.
@@ -38,7 +39,7 @@
 |---|---|---|
 | `GET` | `/sensors` | Trả JSON `temperature`, `humidity`, `gas`, `scenario`, `source`, `timestamp` (HTTP `503` khi bật `fault_api`). |
 | `POST` | `/sensors` | Nhận dữ liệu đẩy từ nguồn ngoài (ESP32 hoặc script kiểm thử; tự quay lại kịch bản sau 10 s). |
-| `GET` / `POST` | `/controls` | Đọc hoặc cập nhật trạng thái 2 thiết bị `fan`, `charger_cutoff` (`bool`). |
+| `GET` / `POST` | `/controls` | Đọc hoặc cập nhật trạng thái 2 thiết bị `fan`, `charging` (`bool`; hỗ trợ đọc khóa cũ `charger_cutoff`). |
 | `GET` | `/sim` | Trang web điều khiển 4 kịch bản mô phỏng và xem trạng thái đồng bộ Firebase. |
 | `GET` | `/sim/status` | Trạng thái mô phỏng, kết nối Firebase và thiết bị điều khiển (luôn trả HTTP `200`). |
 | `POST` | `/sim/mode` | Đổi chế độ mô phỏng (`normal`, `pre_fault`, `spike`, `fault_api`). |
@@ -60,7 +61,7 @@ Ví dụ payload JSON cho nút `/ev_charger/controls.json` (`POST /controls`):
 ```json
 {
   "fan": true,
-  "charger_cutoff": false,
+  "charging": true,
   "updated_by": "dashboard"
 }
 ```
@@ -146,8 +147,8 @@ ev-charger-safety-aiot/
 │   ├── devices/
 │   │   ├── fan_off.png
 │   │   ├── fan_on.png
-│   │   ├── charger_cutoff_off.png
-│   │   └── charger_cutoff_on.png
+│   │   ├── charger_on.png
+│   │   └── charger_off.png
 │   ├── logo_hcmute.png
 │   ├── dashboard_normal.png
 │   ├── dashboard_early_warning.png

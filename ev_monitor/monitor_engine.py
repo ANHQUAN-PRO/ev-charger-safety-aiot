@@ -228,7 +228,7 @@ def push_controls(
     """Ghi trạng thái điều khiển 2 chiều lên Firebase (và phản chiếu về API cục bộ nếu sẵn)."""
     stamped = ControlState(
         fan=bool(state.fan),
-        charger_cutoff=bool(state.charger_cutoff),
+        charging=bool(state.charging),
         updated_by=state.updated_by or "dashboard",
         timestamp=state.timestamp if state.timestamp > 0 else time.time(),
     )

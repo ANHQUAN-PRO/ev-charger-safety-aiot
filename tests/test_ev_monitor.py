@@ -52,7 +52,7 @@ from ev_monitor.monitor_engine import (  # noqa: E402
     overall_status_level,
     parse_sensor_payload,
 )
-from ev_monitor.sensor_api import create_server  # noqa: E402
+from ev_monitor.sensor_api import SimulatorState, create_server  # noqa: E402
 
 
 class TestConfigAndFirebase(unittest.TestCase):
@@ -102,7 +102,7 @@ class TestConfigAndFirebase(unittest.TestCase):
         get_ctrl_resp.raise_for_status.return_value = None
         get_ctrl_resp.json.return_value = {
             "fan": True,
-            "charger_cutoff": False,
+            "charging": False,
             "updated_by": "dashboard",
             "timestamp": 1700000001.0,
         }
@@ -111,14 +111,25 @@ class TestConfigAndFirebase(unittest.TestCase):
 
         client = FirebaseClient("https://demo-rtdb.firebasedatabase.app", id_token="tok", session=session)
         client.put_sensors({"temperature": 31.2, "humidity": 58.0, "gas": 210.0})
-        saved = client.put_controls(ControlState(fan=True, charger_cutoff=False, updated_by="dashboard"))
+        saved = client.put_controls(ControlState(fan=True, charging=False, updated_by="dashboard"))
         self.assertTrue(saved.fan)
+        self.assertFalse(saved.charging)
         loaded = client.get_controls()
         self.assertTrue(loaded.fan)
-        self.assertFalse(loaded.charger_cutoff)
+        self.assertFalse(loaded.charging)
         self.assertEqual(parse_control_payload(None), ControlState())
+        self.assertEqual(ControlState().fan, False)
+        self.assertEqual(ControlState().charging, True)
+        # Backward compatibility: legacy charger_cutoff -> charging = not charger_cutoff
+        legacy_cut = parse_control_payload({"fan": True, "charger_cutoff": True})
+        self.assertTrue(legacy_cut.fan)
+        self.assertFalse(legacy_cut.charging)
+        legacy_ok = parse_control_payload({"fan": False, "charger_cutoff": False})
+        self.assertTrue(legacy_ok.charging)
         with self.assertRaises(ValueError):
-            parse_control_payload({"fan": "yes", "charger_cutoff": False})
+            parse_control_payload({"fan": "yes", "charging": True})
+        with self.assertRaises(ValueError):
+            parse_control_payload({"fan": False, "charging": "no"})
 
 
 class TestValidation(unittest.TestCase):
@@ -221,24 +232,34 @@ class TestApiServerLive(unittest.TestCase):
         self.assertIn("Mô phỏng tủ sạc xe điện", page.text)
         self.assertIn("Cách thử nhanh", page.text)
         self.assertIn("Quạt hút:", page.text)
+        self.assertIn("Sạc điện:", page.text)
+        self.assertIn("Phản hồi:", page.text)
         self.assertIn("no-store", page.headers.get("Cache-Control", ""))
         self.assertEqual(requests.get(f"{self.base_url}/favicon.ico", timeout=2).status_code, 204)
 
-        # Controls GET/POST
+        # Controls GET/POST (charging default True + legacy charger_cutoff compat)
         c0 = requests.get(f"{self.base_url}/controls", timeout=2).json()
         self.assertFalse(c0["fan"])
-        self.assertFalse(c0["charger_cutoff"])
+        self.assertTrue(c0["charging"])
         c_bad = requests.post(f"{self.base_url}/controls", json={"fan": "invalid"}, timeout=2)
         self.assertEqual(c_bad.status_code, 400)
-        c1 = requests.post(
+        c_legacy = requests.post(
             f"{self.base_url}/controls",
-            json={"fan": True, "charger_cutoff": True, "updated_by": "test"},
+            json={"fan": True, "charger_cutoff": True, "updated_by": "legacy"},
             timeout=2,
         )
-        self.assertEqual(c1.status_code, 200)
-        status_ctrl = requests.get(f"{self.base_url}/sim/status", timeout=2).json()["controls"]
-        self.assertTrue(status_ctrl["fan"])
-        self.assertTrue(status_ctrl["charger_cutoff"])
+        self.assertEqual(c_legacy.status_code, 200)
+        st_legacy = requests.get(f"{self.base_url}/sim/status", timeout=2).json()
+        self.assertTrue(st_legacy["controls"]["fan"])
+        self.assertFalse(st_legacy["controls"]["charging"])
+        self.assertEqual(st_legacy["feedback_status"], "Ngắt sạc + Hút khí")
+
+        # Reset to default open-loop before testing the 4 sensor modes
+        requests.post(
+            f"{self.base_url}/controls",
+            json={"fan": False, "charging": True, "updated_by": "test"},
+            timeout=2,
+        )
 
         # 4 sensor modes
         r = requests.get(f"{self.base_url}/sensors", timeout=2)
@@ -255,6 +276,76 @@ class TestApiServerLive(unittest.TestCase):
 
         requests.post(f"{self.base_url}/sim/mode", json={"mode": "fault_api"}, timeout=2)
         self.assertEqual(requests.get(f"{self.base_url}/sensors", timeout=2).status_code, 503)
+
+    def test_closed_loop_feedback_physics(self) -> None:
+        # (a) Default (fan=False, charging=True) keeps open-loop spike/pre_fault
+        sim = SimulatorState(seed=42)
+        sim.set_mode("spike")
+        t = 1000.0
+        _, s0 = sim.read_sensors(now=t)
+        self.assertGreaterEqual(s0["gas"], 490.0)
+
+        # (b) Fan ON in spike pulls gas down sharply
+        sim.set_controls(ControlState(fan=True, charging=True, updated_by="test"))
+        fan_vals = []
+        for _ in range(6):
+            t += 2.0
+            _, reading = sim.read_sensors(now=t)
+            fan_vals.append(reading["gas"])
+        self.assertLess(fan_vals[-1], s0["gas"] - 100.0)
+
+        # (c) Combined fan=True + charging=False drops gas below 400 ppm within 4-8 cycles
+        sim2 = SimulatorState(seed=42)
+        sim2.set_mode("spike")
+        t2 = 2000.0
+        _, sp = sim2.read_sensors(now=t2)
+        sim2.set_controls(ControlState(fan=True, charging=False, updated_by="test"))
+        combo_vals = []
+        for _ in range(8):
+            t2 += 2.0
+            _, reading = sim2.read_sensors(now=t2)
+            combo_vals.append(reading)
+            self.assertGreaterEqual(reading["temperature"], 24.0)
+            self.assertGreaterEqual(reading["humidity"], 35.0)
+            self.assertLessEqual(reading["humidity"], 95.0)
+            self.assertGreaterEqual(reading["gas"], 140.0)
+        self.assertLess(combo_vals[-1]["gas"], 400.0)
+        self.assertLess(combo_vals[5]["gas"], fan_vals[5])
+
+        # (c2) charging=False halts pre_fault ramp and cools slowly
+        sim3 = SimulatorState(seed=11)
+        sim3.set_mode("pre_fault")
+        t3 = 3000.0
+        for _ in range(16):
+            t3 += 2.0
+            _, pre_last = sim3.read_sensors(now=t3)
+        sim3.set_controls(ControlState(fan=False, charging=False, updated_by="test"))
+        t3 += 2.0
+        _, cut_first = sim3.read_sensors(now=t3)
+        for _ in range(6):
+            t3 += 2.0
+            _, cut_last = sim3.read_sensors(now=t3)
+        self.assertLess(cut_last["gas"], pre_last["gas"])
+        self.assertLess(cut_last["temperature"], pre_last["temperature"])
+        self.assertLess(cut_last["gas"], cut_first["gas"])
+
+        # Smooth recovery when returning to default (fan=False, charging=True)
+        sim3.set_controls(ControlState(fan=False, charging=True, updated_by="test"))
+        t3 += 2.0
+        _, rec1 = sim3.read_sensors(now=t3)
+        self.assertLess(abs(rec1["gas"] - cut_last["gas"]), 70.0)
+
+        # (d) External POST /sensors is never distorted by active controls
+        sim3.set_controls(ControlState(fan=True, charging=False, updated_by="test"))
+        sim3.push_external(44.4, 71.2, 455.5, now=t3)
+        code_ext, ext = sim3.read_sensors(now=t3 + 0.5)
+        self.assertEqual(code_ext, 200)
+        self.assertAlmostEqual(ext["gas"], 455.5)
+
+        # (e) fault_api always returns HTTP 503
+        sim3.set_mode("fault_api")
+        code_err, _ = sim3.read_sensors(now=t3 + 1.0)
+        self.assertEqual(code_err, 503)
 
     def test_post_sensors_override_and_ttl_fallback(self) -> None:
         self.assertEqual(
@@ -335,14 +426,15 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
             with PilImage.open(fpath) as im:
                 self.assertEqual(im.size, (256, 256))
                 self.assertEqual(im.mode, "RGBA")
-            pix_dev = load_device_pixmap(dev_key, dev_on, 52)
+            pix_dev = load_device_pixmap(dev_key, dev_on, 52, dpr=1.25)
             self.assertIsNotNone(pix_dev)
             self.assertFalse(pix_dev.isNull())
+            self.assertAlmostEqual(pix_dev.devicePixelRatio(), 1.25, places=2)
 
-        for dev_key in ("fan", "charger_cutoff"):
+        for dev_key in ("fan", "charging"):
             self.assertIsNot(
-                load_device_pixmap(dev_key, False, 52),
-                load_device_pixmap(dev_key, True, 52),
+                load_device_pixmap(dev_key, False, 52, dpr=1.0),
+                load_device_pixmap(dev_key, True, 52, dpr=1.0),
             )
         cfg = AppConfig(
             api_url="http://127.0.0.1:8000/sensors",
@@ -371,7 +463,7 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
             source_label="Firebase Realtime DB",
             footer_source_label="Firebase",
             student_label=cfg.student_label,
-            controls=ControlState(fan=True, charger_cutoff=False, updated_by="test"),
+            controls=ControlState(fan=True, charging=True, updated_by="test"),
         )
         win.apply_snapshot(snap)
         app.processEvents()
@@ -385,24 +477,31 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         self.assertIn("LSTM", win._footer_ml.text())
         self.assertIn("MAE 5.4 ppm", win._footer_ml.text())
         self.assertTrue(win._controls.fan)
-        fan_pix_on = win.control_panel.icon_labels["fan"].pixmap()
-        cut_pix_off = win.control_panel.icon_labels["charger_cutoff"].pixmap()
-        self.assertIsNotNone(fan_pix_on)
-        self.assertIsNotNone(cut_pix_off)
-        self.assertFalse(fan_pix_on.isNull())
-        self.assertFalse(cut_pix_off.isNull())
-        self.assertEqual(fan_pix_on.cacheKey(), load_device_pixmap("fan", True, 52).cacheKey())
-        self.assertEqual(cut_pix_off.cacheKey(), load_device_pixmap("charger_cutoff", False, 52).cacheKey())
-        win.control_panel.set_controls(ControlState(fan=False, charger_cutoff=True, updated_by="test"))
+        self.assertTrue(win._controls.charging)
+        self.assertEqual(win.control_panel.state_labels["fan"].text(), "ĐANG BẬT")
+        self.assertEqual(win.control_panel.state_labels["charging"].text(), "ĐANG SẠC")
+
+        win.control_panel.set_controls(ControlState(fan=False, charging=False, updated_by="test"))
+        self.assertEqual(win.control_panel.state_labels["fan"].text(), "TẮT")
+        self.assertEqual(win.control_panel.state_labels["charging"].text(), "ĐÃ NGẮT")
+        dpr_now = win.control_panel._dpr
         self.assertEqual(
             win.control_panel.icon_labels["fan"].pixmap().cacheKey(),
-            load_device_pixmap("fan", False, 52).cacheKey(),
+            load_device_pixmap("fan", False, 52, dpr=dpr_now).cacheKey(),
         )
         self.assertEqual(
-            win.control_panel.icon_labels["charger_cutoff"].pixmap().cacheKey(),
-            load_device_pixmap("charger_cutoff", True, 52).cacheKey(),
+            win.control_panel.icon_labels["charging"].pixmap().cacheKey(),
+            load_device_pixmap("charging", False, 52, dpr=dpr_now).cacheKey(),
         )
-        win.control_panel.set_controls(ControlState(fan=True, charger_cutoff=False, updated_by="test"))
+        win.control_panel.set_controls(ControlState(fan=True, charging=True, updated_by="test"))
+        self.assertEqual(
+            win.control_panel.icon_labels["fan"].pixmap().cacheKey(),
+            load_device_pixmap("fan", True, 52, dpr=dpr_now).cacheKey(),
+        )
+        self.assertEqual(
+            win.control_panel.icon_labels["charging"].pixmap().cacheKey(),
+            load_device_pixmap("charging", True, 52, dpr=dpr_now).cacheKey(),
+        )
         pix = win.grab()
         self.assertGreater(pix.width(), 1000)
 

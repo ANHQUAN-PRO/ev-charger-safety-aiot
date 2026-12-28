@@ -55,30 +55,45 @@ def normalize_firebase_base_url(raw_url: str) -> str:
 @dataclass(frozen=True)
 class ControlState:
     fan: bool = False
-    charger_cutoff: bool = False
+    charging: bool = True
     updated_by: str = "system"
     timestamp: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "fan": bool(self.fan),
-            "charger_cutoff": bool(self.charger_cutoff),
+            "charging": bool(self.charging),
             "updated_by": str(self.updated_by),
             "timestamp": round(float(self.timestamp), 3),
         }
 
 
 def parse_control_payload(data: Any) -> ControlState:
-    """Chuyển JSON từ nút /ev_charger/controls.json (hoặc /controls) sang ControlState."""
+    """Chuyển JSON từ nút /ev_charger/controls.json (hoặc /controls) sang ControlState.
+
+    Hỗ trợ tương thích ngược khóa cũ 'charger_cutoff' -> charging = not charger_cutoff.
+    """
     if data is None:
         return ControlState()
     if not isinstance(data, dict):
         raise ValueError("Dữ liệu điều khiển phải là đối tượng JSON")
 
     fan_raw = data.get("fan", False)
-    cutoff_raw = data.get("charger_cutoff", False)
-    if not isinstance(fan_raw, bool) or not isinstance(cutoff_raw, bool):
-        raise ValueError("Trường 'fan' và 'charger_cutoff' phải là boolean")
+    if not isinstance(fan_raw, bool):
+        raise ValueError("Trường 'fan' phải là boolean")
+
+    if "charging" in data:
+        charging_raw = data["charging"]
+        if not isinstance(charging_raw, bool):
+            raise ValueError("Trường 'charging' phải là boolean")
+        charging_val = charging_raw
+    elif "charger_cutoff" in data:
+        cutoff_raw = data["charger_cutoff"]
+        if not isinstance(cutoff_raw, bool):
+            raise ValueError("Trường 'charger_cutoff' phải là boolean")
+        charging_val = not cutoff_raw
+    else:
+        charging_val = True
 
     raw_ts = data.get("timestamp", 0.0)
     ts = (
@@ -88,7 +103,7 @@ def parse_control_payload(data: Any) -> ControlState:
     )
     return ControlState(
         fan=fan_raw,
-        charger_cutoff=cutoff_raw,
+        charging=charging_val,
         updated_by=str(data.get("updated_by", "unknown")),
         timestamp=ts,
     )
@@ -139,7 +154,7 @@ class FirebaseClient:
     def put_controls(self, state: ControlState) -> ControlState:
         stamped = ControlState(
             fan=bool(state.fan),
-            charger_cutoff=bool(state.charger_cutoff),
+            charging=bool(state.charging),
             updated_by=state.updated_by or "dashboard",
             timestamp=state.timestamp if state.timestamp > 0 else time.time(),
         )

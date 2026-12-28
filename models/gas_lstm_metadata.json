@@ -20,7 +20,7 @@
   "val_samples": 798,
   "test_samples": 798,
   "seed": 42,
-  "train_seconds": 9.4,
-  "trained_at": "2026-12-26T18:51:03.493667+00:00",
+  "train_seconds": 11.49,
+  "trained_at": "2026-12-28T07:52:07.400608+00:00",
   "note": "Huấn luyện trên dữ liệu chuỗi thời gian mô phỏng học tập AIoT (tủ sạc xe điện). Chỉ dùng minh họa, không thay thế cảm biến hay hệ thống cảnh báo cháy nổ công nghiệp."
 }
