@@ -83,9 +83,10 @@ from ev_monitor.monitor_engine import (  # noqa: E402
 FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 # Bảng màu đồng bộ
-BG = "#EFF4F9"
+BG = "#F1F5F9"
 WHITE = "#FFFFFF"
 NAVY = "#0F2942"
+HEADER_TEXT = "#0F172A"
 INK = "#142D46"
 MUTED = "#526981"
 BORDER = "#DFE8F0"
@@ -94,6 +95,7 @@ GREEN, GREEN_BG = "#087A56", "#E6F7F0"
 AMBER, AMBER_BG = "#B45309", "#FEF3C7"
 RED, RED_BG = "#C43445", "#FDE9ED"
 ORANGE, BLUE, TEAL, PURPLE = "#EB6B27", "#2479DE", "#009381", "#7852CA"
+DEFAULT_HCMUTE_LOGO_PATH = REPO_ROOT / "assets" / "logo_hcmute.png"
 
 _SUPERSAMPLE = 256
 _FINAL_ICON_PX = 128
@@ -335,6 +337,45 @@ def pil_to_qpixmap(img: Image.Image, target_px: int) -> QPixmap:
     return pix.scaled(target_px * 2, target_px * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
+def load_hcmute_logo_pixmap(
+    target_height: int = 80,
+    logo_path: Path | None = None,
+) -> QPixmap | None:
+    """Nạp logo HCMUTE thật qua bytes để tránh lỗi đường dẫn Unicode trên Windows."""
+    path = logo_path or DEFAULT_HCMUTE_LOGO_PATH
+    if not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    pix = QPixmap()
+    if not pix.loadFromData(data):
+        return None
+    scaled = pix.scaledToHeight(target_height * 2, Qt.SmoothTransformation)
+    scaled.setDevicePixelRatio(2.0)
+    return scaled
+
+
+def format_student_header_lines(student_label: str) -> tuple[str, str]:
+    """Tách nhãn sinh viên thành 2 dòng hiển thị ở góc phải header trường."""
+    text = student_label.strip()
+    if not text:
+        return ("", "")
+    if " - " in text:
+        name, sid = text.split(" - ", 1)
+    elif "-" in text:
+        name, sid = text.split("-", 1)
+    else:
+        return (text.upper(), "")
+    line1 = name.strip().upper()
+    sid_clean = sid.strip()
+    if not sid_clean:
+        return (line1, "")
+    line2 = sid_clean if sid_clean.upper().startswith("MSSV") else f"MSSV: {sid_clean}"
+    return (line1, line2)
+
+
 def format_clock(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
 
@@ -569,12 +610,35 @@ class SensorChartWidget(QFrame):
 
         self.fig = Figure(figsize=(6.4, 1.9), dpi=100, facecolor=WHITE)
         self.ax = self.fig.add_subplot(111)
-        self.fig.subplots_adjust(left=0.072, right=0.978, top=0.92, bottom=0.19)
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.canvas, 1)
 
+        self._last_args: tuple[
+            tuple[tuple[float, float, float, float], ...],
+            tuple[float, ...] | None,
+            float,
+        ] = ((), None, 0.0)
+        self._last_n_ticks = 5
+        self._apply_responsive_margins()
         self.update_chart((), None, 0.0)
+
+    def _apply_responsive_margins(self) -> int:
+        canvas_w = max(self.canvas.width(), 320)
+        right = min(0.952, max(0.910, 1.0 - 38.0 / canvas_w))
+        left = min(0.115, max(0.068, 46.0 / canvas_w))
+        self.fig.subplots_adjust(left=left, right=right, top=0.91, bottom=0.20)
+        return 4 if canvas_w < 640 else 5
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._last_args[0]:
+            rows, forecast, forecast_mae = self._last_args
+            n_ticks = self._apply_responsive_margins()
+            if n_ticks != self._last_n_ticks:
+                self.update_chart(rows, forecast, forecast_mae)
+            else:
+                self.canvas.draw_idle()
 
     def update_chart(
         self,
@@ -582,6 +646,9 @@ class SensorChartWidget(QFrame):
         forecast: tuple[float, ...] | None,
         forecast_mae: float,
     ) -> None:
+        self._last_args = (rows, forecast, forecast_mae)
+        n_ticks = self._apply_responsive_margins()
+        self._last_n_ticks = n_ticks
         ax = self.ax
         ax.clear()
         ax.set_facecolor(WHITE)
@@ -617,9 +684,9 @@ class SensorChartWidget(QFrame):
         future_pad = HORIZON * STEP_SECONDS if self._idx == 2 else STEP_SECONDS
         end = ts[-1] + future_pad
         start = ts[-1] - STEP_SECONDS * (POINTS - 1)
-        ax.set_xticks([start + k * (end - start) / 4 for k in range(5)])
+        ax.set_xticks([start + k * (end - start) / (n_ticks - 1) for k in range(n_ticks)])
         ax.xaxis.set_major_formatter(FuncFormatter(lambda t, _: format_clock(t)))
-        ax.set_xlim(start - 1, end + 1)
+        ax.set_xlim(start - 1.5, end + 1.5)
 
         series_vals = [v for v in vals if math.isfinite(v)]
         series_vals.append(self._limit)
@@ -683,8 +750,9 @@ class EvChargerWindow(QMainWindow):
         super().__init__()
         self.config_obj = config or load_config()
         self.setWindowTitle("AIoT • Giám sát an toàn tủ sạc xe điện")
-        self.setMinimumSize(1024, 640)
-        self.setWindowIcon(QIcon(pil_to_qpixmap(build_logo(), 48)))
+        self.setMinimumSize(920, 620)
+        icon_pix = load_hcmute_logo_pixmap(48)
+        self.setWindowIcon(QIcon(icon_pix if icon_pix is not None else pil_to_qpixmap(build_logo(), 48)))
 
         self._signals = _WorkerSignals()
         self._signals.snapshot_ready.connect(self.apply_snapshot)
@@ -719,42 +787,77 @@ class EvChargerWindow(QMainWindow):
 
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(74)
+        header.setMinimumHeight(92)
         h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(20, 10, 22, 10)
-        h_layout.setSpacing(14)
+        h_layout.setContentsMargins(20, 6, 22, 6)
+        h_layout.setSpacing(12)
 
-        logo_lbl = QLabel()
-        logo_lbl.setFixedSize(50, 50)
-        logo_lbl.setScaledContents(True)
-        logo_lbl.setPixmap(pil_to_qpixmap(build_logo(), 50))
-        h_layout.addWidget(logo_lbl)
+        left_box = QWidget()
+        left_box.setMinimumWidth(88)
+        left_hdr = QHBoxLayout(left_box)
+        left_hdr.setContentsMargins(0, 0, 0, 0)
+        self._logo_lbl = QLabel()
+        self._logo_lbl.setScaledContents(False)
+        self._logo_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        hcmute_pix = load_hcmute_logo_pixmap(76)
+        if hcmute_pix is not None:
+            self._logo_lbl.setPixmap(hcmute_pix)
+        left_hdr.addWidget(self._logo_lbl, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        h_layout.addWidget(left_box, 1)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        title_lbl = QLabel("HỆ THỐNG GIÁM SÁT AN TOÀN TỦ SẠC XE ĐIỆN (AIoT)")
-        title_lbl.setObjectName("HeaderTitle")
-        self._header_sub = QLabel(
-            f'<span style="color:#39DFC0;">●</span>  {self.config_obj.source_label}'
-            f"   •   Chu kỳ {STEP_SECONDS:g} giây   •   Mô phỏng học tập"
-        )
-        self._header_sub.setObjectName("HeaderSub")
-        title_col.addWidget(title_lbl)
-        title_col.addWidget(self._header_sub)
-        h_layout.addLayout(title_col, 1)
+        school_lbl = QLabel("TRƯỜNG ĐẠI HỌC SƯ PHẠM KỸ THUẬT TP.HCM")
+        school_lbl.setObjectName("HeaderSchool")
+        school_lbl.setAlignment(Qt.AlignCenter)
+        faculty_lbl = QLabel("KHOA ĐIỆN - ĐIỆN TỬ")
+        faculty_lbl.setObjectName("HeaderSubLine")
+        faculty_lbl.setAlignment(Qt.AlignCenter)
+        course_lbl = QLabel("CƠ SỞ VÀ ỨNG DỤNG IOT")
+        course_lbl.setObjectName("HeaderSubLine")
+        course_lbl.setAlignment(Qt.AlignCenter)
+        title_col.addWidget(school_lbl)
+        title_col.addWidget(faculty_lbl)
+        title_col.addWidget(course_lbl)
+        h_layout.addLayout(title_col, 4)
 
-        clock_col = QVBoxLayout()
-        clock_col.setSpacing(1)
-        self._clock_lbl = QLabel("—")
-        self._clock_lbl.setObjectName("HeaderClock")
-        self._clock_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        clock_sub = QLabel("Cập nhật gần nhất")
-        clock_sub.setObjectName("HeaderClockSub")
-        clock_sub.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        clock_col.addWidget(self._clock_lbl)
-        clock_col.addWidget(clock_sub)
-        h_layout.addLayout(clock_col)
+        right_box = QWidget()
+        right_box.setMinimumWidth(118)
+        student_col = QVBoxLayout(right_box)
+        student_col.setContentsMargins(0, 0, 0, 0)
+        student_col.setSpacing(3)
+        student_col.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        student_name, student_id = format_student_header_lines(self.config_obj.student_label)
+        self._student_name_lbl = QLabel(student_name)
+        self._student_name_lbl.setObjectName("HeaderStudent")
+        self._student_name_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._student_id_lbl = QLabel(student_id)
+        self._student_id_lbl.setObjectName("HeaderStudent")
+        self._student_id_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._student_id_lbl.setVisible(bool(student_id))
+        student_col.addWidget(self._student_name_lbl)
+        student_col.addWidget(self._student_id_lbl)
+        h_layout.addWidget(right_box, 1)
         outer.addWidget(header)
+
+        topic_bar = QFrame()
+        topic_bar.setObjectName("TopicBar")
+        topic_bar.setMinimumHeight(34)
+        tb_layout = QHBoxLayout(topic_bar)
+        tb_layout.setContentsMargins(20, 5, 22, 5)
+        tb_layout.setSpacing(12)
+
+        topic_title = QLabel("Đề tài: HỆ THỐNG GIÁM SÁT AN TOÀN TỦ SẠC XE ĐIỆN (AIoT)")
+        topic_title.setObjectName("TopicTitle")
+        self._topic_meta_lbl = QLabel(
+            f'<span style="color:{GREEN};">●</span> {self.config_obj.source_label}'
+            f"  •  {STEP_SECONDS:g} s  •  Cập nhật —"
+        )
+        self._topic_meta_lbl.setObjectName("TopicMeta")
+        self._topic_meta_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        tb_layout.addWidget(topic_title, 1)
+        tb_layout.addWidget(self._topic_meta_lbl, 0, Qt.AlignRight | Qt.AlignVCenter)
+        outer.addWidget(topic_bar)
 
         body = QWidget()
         body_layout = QHBoxLayout(body)
@@ -766,7 +869,7 @@ class EvChargerWindow(QMainWindow):
         self.cards: list[MetricCardWidget] = []
         for idx, (_, label, unit, limit) in enumerate(SENSORS):
             card = MetricCardWidget(idx, label, unit, limit)
-            card.setMinimumWidth(300)
+            card.setMinimumWidth(260)
             self.cards.append(card)
             left_col.addWidget(card, 1)
 
@@ -788,23 +891,20 @@ class EvChargerWindow(QMainWindow):
 
         footer = QFrame()
         footer.setObjectName("Footer")
-        footer.setFixedHeight(40)
+        footer.setFixedHeight(36)
         f_layout = QHBoxLayout(footer)
-        f_layout.setContentsMargins(20, 0, 20, 0)
+        f_layout.setContentsMargins(20, 0, 22, 0)
         f_layout.setSpacing(12)
 
         self._footer_api = QLabel(f"● {self.config_obj.footer_source_label} · Đang kết nối")
         self._footer_api.setObjectName("FooterApi")
+        self._footer_api.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._footer_ml = QLabel("LSTM · Đang chờ")
         self._footer_ml.setObjectName("FooterMl")
-        self._footer_ml.setAlignment(Qt.AlignCenter)
-        self._footer_student = QLabel(f"SV thực hiện · {self.config_obj.student_label}")
-        self._footer_student.setObjectName("FooterStudent")
-        self._footer_student.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._footer_ml.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         f_layout.addWidget(self._footer_api, 1)
         f_layout.addWidget(self._footer_ml, 1)
-        f_layout.addWidget(self._footer_student, 1)
         outer.addWidget(footer)
 
     def _apply_stylesheet(self) -> None:
@@ -818,25 +918,36 @@ class EvChargerWindow(QMainWindow):
                 background: {BG};
             }}
             QFrame#Header {{
-                background: {NAVY};
+                background: {WHITE};
+                border-bottom: 1px solid #CBD5E1;
             }}
-            QLabel#HeaderTitle {{
-                color: #FFFFFF;
-                font-size: 17px;
+            QLabel#HeaderSchool {{
+                color: {HEADER_TEXT};
+                font-size: 18px;
                 font-weight: 700;
             }}
-            QLabel#HeaderSub {{
-                color: #C2DFEF;
-                font-size: 11.5px;
-            }}
-            QLabel#HeaderClock {{
-                color: #FFFFFF;
-                font-size: 19px;
+            QLabel#HeaderSubLine {{
+                color: {HEADER_TEXT};
+                font-size: 15px;
                 font-weight: 700;
             }}
-            QLabel#HeaderClockSub {{
-                color: #BCD4E4;
-                font-size: 11px;
+            QLabel#HeaderStudent {{
+                color: {HEADER_TEXT};
+                font-size: 14.5px;
+                font-weight: 700;
+            }}
+            QFrame#TopicBar {{
+                background: #F8FAFC;
+                border-bottom: 1px solid #E2E8F0;
+            }}
+            QLabel#TopicTitle {{
+                color: {NAVY};
+                font-size: 13.5px;
+                font-weight: 700;
+            }}
+            QLabel#TopicMeta {{
+                color: #475569;
+                font-size: 12px;
             }}
             QFrame#Card {{
                 background: {WHITE};
@@ -1025,12 +1136,17 @@ class EvChargerWindow(QMainWindow):
     def apply_snapshot(self, snap: RenderSnapshot) -> None:
         """Cập nhật toàn bộ giao diện từ RenderSnapshot (an toàn luồng Qt chính)."""
         self._busy = False
-        dot_color = "#FB7979" if snap.error else "#39DFC0"
-        self._header_sub.setText(
-            f'<span style="color:{dot_color};">●</span>  {snap.source_label}'
-            f"   •   Chu kỳ {STEP_SECONDS:g} giây   •   Mô phỏng học tập"
+        dot_color = "#DC2626" if snap.error else GREEN
+        clock_text = format_clock(snap.rows[-1][0]) if snap.rows else "—"
+        self._topic_meta_lbl.setText(
+            f'<span style="color:{dot_color};">●</span> {snap.source_label}'
+            f"  •  {STEP_SECONDS:g} s  •  Cập nhật {clock_text}"
         )
-        self._clock_lbl.setText(format_clock(snap.rows[-1][0]) if snap.rows else "—")
+
+        student_name, student_id = format_student_header_lines(snap.student_label)
+        self._student_name_lbl.setText(student_name)
+        self._student_id_lbl.setText(student_id)
+        self._student_id_lbl.setVisible(bool(student_id))
 
         for idx in range(3):
             val: float | None = None
@@ -1067,7 +1183,6 @@ class EvChargerWindow(QMainWindow):
         self._footer_ml.setStyleSheet(
             f"color: {RED if 'Lỗi' in snap.ml_state else MUTED}; font-size: 11.5px;"
         )
-        self._footer_student.setText(f"SV thực hiện · {snap.student_label}")
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._timer is not None:

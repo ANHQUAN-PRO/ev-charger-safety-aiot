@@ -24,6 +24,7 @@ from ev_monitor.dashboard import (  # noqa: E402
     EvChargerWindow,
     RenderSnapshot,
     create_app,
+    format_student_header_lines,
     get_sensor_icon,
 )
 from ev_monitor.firebase_client import (  # noqa: E402
@@ -318,6 +319,9 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
     def test_pyqt5_window_render_controls_and_footer(self) -> None:
         self.assertIs(get_sensor_icon(0, "normal"), get_sensor_icon(0, "normal"))
         self.assertIsNot(get_sensor_icon(2, "normal"), get_sensor_icon(2, "early_warning"))
+        self.assertEqual(format_student_header_lines("Võ Anh Quân - 24119180"), ("VÕ ANH QUÂN", "MSSV: 24119180"))
+        self.assertEqual(format_student_header_lines("Nguyen Van A - MSSV: 123456"), ("NGUYEN VAN A", "MSSV: 123456"))
+        self.assertEqual(format_student_header_lines("Single Name"), ("SINGLE NAME", ""))
 
         app = create_app()
         cfg = AppConfig(
@@ -352,12 +356,23 @@ class TestCsvAndPyQt5Offscreen(unittest.TestCase):
         win.apply_snapshot(snap)
         app.processEvents()
 
-        self.assertNotIn("CSV ·", win._footer_student.text())
+        self.assertIsNotNone(win._logo_lbl.pixmap())
+        self.assertFalse(win._logo_lbl.pixmap().isNull())
+        self.assertEqual(win._student_name_lbl.text(), "VÕ ANH QUÂN")
+        self.assertEqual(win._student_id_lbl.text(), "MSSV: 24119180")
+        self.assertFalse(hasattr(win, "_footer_student"))
         self.assertNotIn("CSV ·", win._footer_ml.text())
-        self.assertIn("Võ Anh Quân - 24119180", win._footer_student.text())
+        self.assertIn("LSTM", win._footer_ml.text())
+        self.assertIn("MAE 5.4 ppm", win._footer_ml.text())
         self.assertTrue(win._controls.fan)
         pix = win.grab()
         self.assertGreater(pix.width(), 1000)
+
+        win.resize(960, 760)
+        app.processEvents()
+        pix_narrow = win.grab()
+        self.assertEqual(win.width(), 960)
+        self.assertGreaterEqual(pix_narrow.width(), 960)
         win.close()
 
 
